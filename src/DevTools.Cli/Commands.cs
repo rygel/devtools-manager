@@ -838,6 +838,55 @@ internal static class Commands
     /// Which installed toolchains have a newer release, from the same endoflife.date cache `eol` uses.
     /// Reading uses only the local cache; --refresh is the one thing that contacts the network.
     /// </summary>
+    /// <summary>Active projects that use a toolchain which is outdated or whose release line has ended.</summary>
+    private static int OutdatedByProject(IndexSnapshot snapshot, IReadOnlyDictionary<DevTools.Core.Model.ToolKind, IReadOnlyList<DevTools.Providers.EolCycle>> data, Args args)
+    {
+        var today = DateOnly.FromDateTime(DateTime.Now);
+        var rows = MachineView.Build(snapshot).Projects
+            .Where(view => view.Project.State == ProjectState.Active)
+            .SelectMany(view => view.Resolution.Tools
+                .Where(tool => tool.Toolchain is not null && OutdatedSummary.NeedsAttention(tool.Toolchain, data, today))
+                .Select(tool => (Project: view.Project, Toolchain: tool.Toolchain!)))
+            .OrderBy(row => row.Project.DisplayName, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(row => (int)row.Toolchain.Tool)
+            .ToList();
+
+        if (args.Json)
+        {
+            JsonOut.Write(rows.Select(row => new
+            {
+                project = row.Project.DisplayName,
+                path = row.Project.Path,
+                tool = ToolKinds.Display(row.Toolchain.Tool),
+                row.Toolchain.Version,
+                freshness = FreshnessAssessor.Assess(data, row.Toolchain).Describe(),
+                endOfLife = EndOfLifeAssessor.Assess(data, row.Toolchain, today).Describe()
+            }));
+            return 0;
+        }
+
+        if (rows.Count == 0)
+        {
+            Out.Line("No active project uses an outdated or end-of-life toolchain.");
+            return 0;
+        }
+
+        var table = new Table("PROJECT", "TOOL", "VERSION", "DETAIL");
+        foreach (var (project, toolchain) in rows)
+        {
+            var freshness = FreshnessAssessor.Assess(data, toolchain);
+            var eol = EndOfLifeAssessor.Assess(data, toolchain, today);
+            var detail = string.Join("; ", new[] { freshness.State == FreshnessState.Outdated ? freshness.Describe() : null,
+                eol.State == EolState.Ended ? eol.Describe() : null }.OfType<string>());
+            table.Add(project.DisplayName.PadRight(20), ToolKinds.Display(toolchain.Tool).PadRight(8), toolchain.Version.PadRight(14), Out.DimText(detail));
+        }
+
+        table.Write();
+        Out.Line();
+        Out.Line(Out.DimText($"{rows.Count} project use{(rows.Count == 1 ? "s" : "")} an outdated or end-of-life toolchain  ·  data from endoflife.date, cached locally"));
+        return 0;
+    }
+
     public static int Outdated(Args args)
     {
         var store = Store();
@@ -860,6 +909,8 @@ internal static class Commands
             Console.Error.WriteLine("No release data is cached. Run `devtools outdated --refresh` (this contacts endoflife.date).");
             return 1;
         }
+
+        if (args.Has("projects")) return OutdatedByProject(snapshot, data, args);
 
         var rows = snapshot.Toolchains
             .Where(t => t.Health == ToolchainHealth.Ok && !t.Stale && FreshnessAssessor.CanCompare(t.Tool)
@@ -1835,7 +1886,7 @@ internal static class Commands
         Out.Line("    devtools install              plan missing toolchains (dry run)");
         Out.Line("      --apply --yes               execute the plan");
         Out.Line("    devtools changes [--json]     projects added, removed or changed since the previous scan");
-        Out.Line("    devtools outdated [--refresh] installed toolchains with a newer release (--refresh contacts endoflife.date)");
+        Out.Line("    devtools outdated [--refresh] [--projects]  installed toolchains with a newer release; --projects lists the projects that use them");
         Out.Line("    devtools update [--tool NAME] [--outdated-only] [--refresh]   plan toolchain updates (dry run)");
         Out.Line("      --apply --yes --plan TOKEN  execute the plan (see docs/UPDATING.md)");
         Out.Line("    devtools prune              plan artifact cleanup (dry run)");
