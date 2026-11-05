@@ -16,6 +16,8 @@ public static class DependencyReader
 {
     private const string NpmLockFile = "package-lock.json";
     private const string CargoLockFile = "Cargo.lock";
+    private const string UvLockFile = "uv.lock";
+    private const string GemfileLockFile = "Gemfile.lock";
     private const int MaxLockfileBytes = 64 * 1024 * 1024;
 
     public static DependencyRead Read(string projectDirectory)
@@ -27,7 +29,9 @@ public static class DependencyReader
         foreach (var (name, parse) in new (string, Func<string, IReadOnlyList<Dependency>>)[]
                  {
                      (NpmLockFile, ParseNpmLock),
-                     (CargoLockFile, ParseCargoLock)
+                     (CargoLockFile, ParseCargoLock),
+                     (UvLockFile, ParseUvLock),
+                     (GemfileLockFile, ParseGemfileLock)
                  })
         {
             var path = Path.Combine(projectDirectory, name);
@@ -111,6 +115,127 @@ public static class DependencyReader
         Flush();
         return result.Distinct().ToList();
     }
+
+    /// <summary>
+    /// Packages from <c>uv.lock</c> that come from the PyPI index. Local, editable, git and path sources are not published
+    /// releases, so they are skipped. Names are PEP 503 normalised, which is the form OSV uses for PyPI.
+    /// </summary>
+    public static IReadOnlyList<Dependency> ParseUvLock(string text)
+    {
+        var result = new List<Dependency>();
+        string? name = null, version = null, registry = null;
+        var inPackage = false;
+        var inSubtable = false;
+
+        void Flush()
+        {
+            if (inPackage && name is not null && version is not null && registry is not null && IsPyPiIndex(registry))
+                result.Add(new Dependency("PyPI", NormalizePyPiName(name), version));
+            name = version = registry = null;
+        }
+
+        foreach (var raw in text.Replace("\r\n", "\n").Split('\n'))
+        {
+            var line = raw.Trim();
+            if (line == "[[package]]")
+            {
+                Flush();
+                inPackage = true;
+                inSubtable = false;
+                continue;
+            }
+
+            if (line.StartsWith('['))
+            {
+                // Sub-tables such as [package.optional-dependencies] hold keys that are not the package's own.
+                inSubtable = true;
+                continue;
+            }
+
+            if (!inPackage || inSubtable) continue;
+            var key = UvKeyLine.Match(line);
+            if (key.Success)
+            {
+                if (key.Groups[1].Value == "name") name = key.Groups[2].Value;
+                else version = key.Groups[2].Value;
+                continue;
+            }
+
+            var source = UvRegistryLine.Match(line);
+            if (source.Success) registry = source.Groups[1].Value;
+        }
+
+        Flush();
+        return result.Distinct().ToList();
+    }
+
+    /// <summary>
+    /// Gems from the <c>GEM</c> sections whose remote is rubygems.org. Platform builds such as
+    /// <c>nokogiri (1.13.0-x86_64-linux)</c> are reduced to their version. Git, path and private-source sections are skipped.
+    /// </summary>
+    public static IReadOnlyList<Dependency> ParseGemfileLock(string text)
+    {
+        var result = new List<Dependency>();
+        var inRubygems = false;
+        var inSpecs = false;
+        string? section = null;
+
+        foreach (var raw in text.Replace("\r\n", "\n").Split('\n'))
+        {
+            if (raw.Length == 0) continue;
+            if (!char.IsWhiteSpace(raw[0]))
+            {
+                section = raw.Trim();
+                inRubygems = false;
+                inSpecs = false;
+                continue;
+            }
+
+            if (section != "GEM") continue;
+            var trimmed = raw.Trim();
+            if (raw.StartsWith("  remote:", StringComparison.Ordinal))
+            {
+                inRubygems = IsRubygemsRemote(trimmed["remote:".Length..].Trim());
+                continue;
+            }
+
+            if (raw == "  specs:")
+            {
+                inSpecs = inRubygems;
+                continue;
+            }
+
+            if (!inSpecs || !raw.StartsWith("    ", StringComparison.Ordinal) || raw.StartsWith("     ", StringComparison.Ordinal)) continue;
+            var spec = GemSpecLine.Match(raw.TrimEnd());
+            if (!spec.Success) continue;
+            var version = spec.Groups[2].Value;
+            var dash = version.IndexOf('-');
+            if (dash > 0) version = version[..dash];
+            result.Add(new Dependency("RubyGems", spec.Groups[1].Value, version));
+        }
+
+        return result.Distinct().ToList();
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex UvKeyLine =
+        new(@"^(name|version)\s*=\s*""([^""]+)""$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    private static readonly System.Text.RegularExpressions.Regex UvRegistryLine =
+        new(@"^source\s*=\s*\{.*\bregistry\s*=\s*""([^""]+)""", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    private static readonly System.Text.RegularExpressions.Regex GemSpecLine =
+        new(@"^    ([^\s(]+) \(([^)]+)\)$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    private static bool IsPyPiIndex(string registry) =>
+        Uri.TryCreate(registry, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps &&
+        string.Equals(uri.Host, "pypi.org", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsRubygemsRemote(string remote) =>
+        Uri.TryCreate(remote, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps &&
+        string.Equals(uri.Host, "rubygems.org", StringComparison.OrdinalIgnoreCase);
+
+    private static string NormalizePyPiName(string name) =>
+        System.Text.RegularExpressions.Regex.Replace(name.ToLowerInvariant(), @"[-_.]+", "-");
 
     private static string? ValueOf(string line, string key)
     {

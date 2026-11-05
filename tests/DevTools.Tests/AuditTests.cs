@@ -68,6 +68,105 @@ public sealed class AuditTests
             packages.OrderBy(p => p.Name, StringComparer.Ordinal).Select(p => (p.Ecosystem, p.Name, p.Version)));
     }
 
+    private const string UvLock = """
+        version = 1
+        revision = 3
+        requires-python = ">=3.10"
+        resolution-markers = [
+            "python_full_version >= '3.14'",
+        ]
+
+        [[package]]
+        name = "requests"
+        version = "2.34.2"
+        source = { registry = "https://pypi.org/simple" }
+        dependencies = [
+            { name = "certifi" },
+            { name = "urllib3" },
+        ]
+        sdist = { url = "https://files.pythonhosted.org/requests-2.34.2.tar.gz", hash = "sha256:aa", size = 1 }
+        wheels = [
+            { url = "https://files.pythonhosted.org/requests-2.34.2-py3-none-any.whl", hash = "sha256:bb", size = 2 },
+        ]
+
+        [[package]]
+        name = "Django_Utils.Extra"
+        version = "1.0.0"
+        source = { registry = "https://pypi.internal.example/simple" }
+
+        [[package]]
+        name = "demo"
+        version = "0.1.0"
+        source = { editable = "." }
+
+        [[package]]
+        name = "pytest"
+        version = "8.3.0"
+        source = { registry = "https://pypi.org/simple" }
+
+        [package.optional-dependencies]
+        extra = [
+            { name = "pluggy" },
+        ]
+        """;
+
+    private const string GemfileLock = """
+        GIT
+          remote: https://github.com/example/fork.git
+          revision: abc123
+          specs:
+            forked (0.1.0)
+
+        GEM
+          remote: https://rubygems.org/
+          specs:
+            activesupport (6.0.4)
+              concurrent-ruby (~> 1.0, >= 1.0.2)
+              i18n (>= 0.7, < 2)
+            nokogiri (1.13.0-x86_64-linux)
+              racc (~> 1.4)
+            rack (2.2.8)
+            private-gem (1.0.0)
+
+        GEM
+          remote: https://gems.internal.example/
+          specs:
+            internal (9.9.9)
+
+        PLATFORMS
+          x86_64-linux
+
+        DEPENDENCIES
+          activesupport
+        """;
+
+    [Fact]
+    public void UvLockGivesPyPiPackagesOnlyWithNormalisedNames()
+    {
+        var packages = DependencyReader.ParseUvLock(UvLock);
+        Assert.Equal(
+            [("PyPI", "pytest", "8.3.0"), ("PyPI", "requests", "2.34.2")],
+            packages.OrderBy(p => p.Name, StringComparer.Ordinal).Select(p => (p.Ecosystem, p.Name, p.Version)));
+        Assert.DoesNotContain(packages, p => p.Name == "pluggy" || p.Name == "certifi");
+    }
+
+    [Fact]
+    public void UvLockNormalisesNameDotsAndUnderscoresToHyphens()
+    {
+        var text = UvLock.Replace("\"requests\"", "\"Django_Utils.Extra\"", StringComparison.Ordinal)
+            .Replace("registry = \"https://pypi.internal.example/simple\"", "registry = \"https://pypi.org/simple\"", StringComparison.Ordinal);
+        Assert.Contains(DependencyReader.ParseUvLock(text), p => p.Ecosystem == "PyPI" && p.Name == "django-utils-extra");
+    }
+
+    [Fact]
+    public void GemfileLockGivesRubygemsSpecsWithPlatformSuffixesRemoved()
+    {
+        var gems = DependencyReader.ParseGemfileLock(GemfileLock);
+        Assert.Equal(
+            [("RubyGems", "activesupport", "6.0.4"), ("RubyGems", "nokogiri", "1.13.0"), ("RubyGems", "private-gem", "1.0.0"), ("RubyGems", "rack", "2.2.8")],
+            gems.OrderBy(g => g.Name, StringComparer.Ordinal).Select(g => (g.Ecosystem, g.Name, g.Version)));
+    }
+
     [Fact]
     public void ReaderUsesWhicheverLockfilesExist()
     {

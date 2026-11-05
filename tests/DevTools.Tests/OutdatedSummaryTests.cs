@@ -18,7 +18,7 @@ public sealed class OutdatedSummaryTests
         VerifiedAt = DateTimeOffset.Now
     };
 
-    private static IReadOnlyDictionary<ToolKind, IReadOnlyList<EolCycle>> Data() => new Dictionary<ToolKind, IReadOnlyList<EolCycle>>
+    private static Dictionary<ToolKind, IReadOnlyList<EolCycle>> Data() => new()
     {
         [ToolKind.Node] =
         [
