@@ -31,6 +31,14 @@ public sealed partial class MainWindow : Window, IDisposable
     private readonly EndOfLifeService _eol;
     private bool _checkEol;
     private bool _eolRefreshing;
+
+    /// <summary>
+    /// Checks end-of-life data again every six hours while the app is open. The refresh itself only contacts
+    /// endoflife.date when the cache is older than its seven-day lifetime, so most ticks read the cache.
+    /// </summary>
+    private readonly Avalonia.Threading.DispatcherTimer _eolTimer = new() { Interval = TimeSpan.FromHours(6) };
+
+    private readonly TextBlock _outdatedCount = Ui.Dim(null, 12, wrap: false);
     private IReadOnlyDictionary<ToolKind, IReadOnlyList<EolCycle>> _eolData = new Dictionary<ToolKind, IReadOnlyList<EolCycle>>();
     private readonly TextBlock _status = Ui.Dim(null, 12);
     private readonly TextBlock _summary = Ui.Dim(null, 13);
@@ -88,6 +96,8 @@ public sealed partial class MainWindow : Window, IDisposable
         _store = new SqliteStore(storeDirectory ?? PlatformPaths.ApplicationData);
         _eol = new EndOfLifeService(_store.Root);
         _checkEol = ReadCheckEol();
+        _eolTimer.Tick += (_, _) => StartEolRefresh();
+        _eolTimer.Start();
         _nav.Name = "Navigation";
         _projects.Name = "ProjectList";
         _disk.Name = "DiskList";
@@ -223,8 +233,13 @@ public sealed partial class MainWindow : Window, IDisposable
             BorderThickness = new Thickness(0, 1, 0, 0),
             Child = new Grid
             {
-                ColumnDefinitions = new ColumnDefinitions("*,Auto"),
-                Children = { _status, WithColumn(AppVersionLabel(), 1) }
+                ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"),
+                Children =
+                {
+                    _status,
+                    WithColumn(new Border { Margin = new Thickness(0, 0, 18, 0), Child = _outdatedCount }, 1),
+                    WithColumn(AppVersionLabel(), 2)
+                }
             }
         };
         var main = new Grid
@@ -376,6 +391,20 @@ public sealed partial class MainWindow : Window, IDisposable
         thread.Start();
     }
 
+    /// <summary>The status-bar count of toolchains that are outdated or end of life. Blank when the check is off or nothing is cached.</summary>
+    private void UpdateOutdatedCount()
+    {
+        if (!_checkEol || _eolData.Count == 0)
+        {
+            _outdatedCount.Text = "";
+            return;
+        }
+
+        var toolchains = Machines().SelectMany(machine => machine.View.Snapshot.Toolchains);
+        var count = OutdatedSummary.Count(toolchains, _eolData, DateOnly.FromDateTime(DateTime.Now));
+        _outdatedCount.Text = count == 0 ? "no outdated toolchains" : $"{count} outdated toolchain{(count == 1 ? "" : "s")}";
+    }
+
     private IEnumerable<(MachineView View, bool IsWsl)> Machines()
     {
         if (_view is not null) yield return (_view, false);
@@ -449,6 +478,7 @@ public sealed partial class MainWindow : Window, IDisposable
 
     public void Dispose()
     {
+        _eolTimer.Stop();
         _shutdown.Cancel();
         _shutdown.Dispose();
     }

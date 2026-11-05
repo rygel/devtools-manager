@@ -48,6 +48,7 @@ public sealed partial class MainWindow
         ShowProject();
         ShowTool();
         ShowDisk();
+        UpdateOutdatedCount();
     }
 
     private static string LocalName(MachineView view) => view.Snapshot.EnvironmentName == "Unknown" ? "Local" : view.Snapshot.EnvironmentName;
