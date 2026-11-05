@@ -35,7 +35,8 @@ public static class UpdateExecution
             }
 
             var target = step.Tool + " " + step.Version;
-            if (!store.AppendAudit(new AuditEntry { PlanId = planId, Action = "update", Target = target, Detail = step.Display, Outcome = "started" }))
+            var rollback = RollbackNote(step);
+            if (!store.AppendAudit(new AuditEntry { PlanId = planId, Action = "update", Target = target, Detail = step.Display, Outcome = "started", Rollback = rollback }))
                 return new(false, results, "Audit log unavailable; no further commands were run.");
 
             var execution = InstallExecutor.Execute(step, TimeSpan.FromMinutes(15), cancellationToken: cancellationToken);
@@ -46,7 +47,7 @@ public static class UpdateExecution
             results.Add(new(step.Tool, step.Version, execution.Succeeded ? "ok" : "failed", message));
 
             if (!store.AppendAudit(new AuditEntry { PlanId = planId, Action = "update", Target = target,
-                    Detail = step.Display, Outcome = execution.Succeeded ? "ok" : "failed", Reversible = false }))
+                    Detail = step.Display, Outcome = execution.Succeeded ? "ok" : "failed", Reversible = false, Rollback = rollback }))
                 return new(false, results, "A command ran, but its final audit entry could not be written.");
 
             // One failed manager must not stop unrelated ones, but the run is reported as failed.
@@ -56,4 +57,13 @@ public static class UpdateExecution
         var failed = results.Count(item => item.Outcome == "failed");
         return new(failed == 0, results, failed == 0 ? null : $"{failed} update{(failed == 1 ? "" : "s")} failed.");
     }
+
+    /// <summary>
+    /// What was installed before this step ran, so the audit log can say what to reinstall. The app does not
+    /// reinstall anything itself: rolling back is a manual step with the manager named here.
+    /// </summary>
+    public static string? RollbackNote(PlannedStep step) =>
+        step.Installs.Count == 0
+            ? null
+            : "Before: " + string.Join("; ", step.Installs) + ". To roll back, reinstall the old version with the manager it came from.";
 }

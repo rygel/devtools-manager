@@ -43,21 +43,28 @@ public static class UpdatePlanner
                 // Several installs under one manager often need the same command once. The command covers
                 // all of them, so it is outdated when any of them is.
                 var key = step.Tool + "|" + step.Display;
-                if (!byKey.TryGetValue(key, out var existing))
+                PlannedStep target;
+                if (byKey.TryGetValue(key, out var existing))
+                {
+                    target = existing;
+                    if (step.Outdated == true && existing.Outdated != true)
+                    {
+                        existing.Outdated = true;
+                        existing.Available = step.Available;
+                    }
+                    else if (step.Outdated == false && existing.Outdated is null)
+                    {
+                        existing.Outdated = false;
+                        existing.Available = step.Available;
+                    }
+                }
+                else
                 {
                     byKey[key] = step;
                     steps.Add(step);
+                    target = step;
                 }
-                else if (step.Outdated == true && existing.Outdated != true)
-                {
-                    existing.Outdated = true;
-                    existing.Available = step.Available;
-                }
-                else if (step.Outdated == false && existing.Outdated is null)
-                {
-                    existing.Outdated = false;
-                    existing.Available = step.Available;
-                }
+                target.Installs.Add($"{toolchain.Version} at {toolchain.Path} (manager {toolchain.Manager ?? "unknown"})");
             }
         }
 

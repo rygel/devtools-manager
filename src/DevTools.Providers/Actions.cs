@@ -175,6 +175,9 @@ public sealed class PlannedStep
     public string? Hint { get; init; }
     public List<string> Projects { get; set; } = [];
 
+    /// <summary>For update steps: each installed version this command would replace, for example "22.1.0 at C:\...\node.exe (manager fnm)". Used for rollback notes.</summary>
+    public List<string> Installs { get; } = [];
+
     /// <summary>For update steps: what the cached release data says, for example "20.11.0 → 20.19.4". Not part of the plan token.</summary>
     public string? Available { get; set; }
 

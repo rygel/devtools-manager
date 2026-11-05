@@ -62,4 +62,7 @@ public sealed class AuditEntry
     public string? Detail { get; set; }
     public string Outcome { get; set; } = "planned";
     public bool Reversible { get; set; }
+
+    /// <summary>For updates: the installed versions and paths before the command ran, and how to get back to them.</summary>
+    public string? Rollback { get; set; }
 }

@@ -131,4 +131,14 @@ public sealed class UpdatePlannerTests
         Assert.Equal("definitely-not-a-real-command-xyz", file);
         Assert.Equal(["a", "b"], arguments);
     }
+
+    [Fact]
+    public void EachStepRecordsTheInstallsItWouldReplace()
+    {
+        var step = Assert.Single(Plan(null, null,
+            Installed(ToolKind.Node, "20.11.0", "fnm"), Installed(ToolKind.Node, "20.9.0", "fnm")).Steps);
+        Assert.Equal(2, step.Installs.Count);
+        Assert.Contains("20.11.0 at /fnm/Node/20.11.0 (manager fnm)", step.Installs);
+        Assert.Contains("20.9.0 at /fnm/Node/20.9.0 (manager fnm)", step.Installs);
+    }
 }

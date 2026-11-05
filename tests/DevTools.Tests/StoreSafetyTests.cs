@@ -185,4 +185,16 @@ public sealed class StoreSafetyTests
         }
         finally { Directory.Delete(root, true); }
     }
+
+    [Fact]
+    public void RollbackNoteNamesEveryInstallItWouldReplace()
+    {
+        var step = new DevTools.Providers.PlannedStep { Tool = "Node.js", Version = "latest Node 20.x", Description = "update" };
+        Assert.Null(UpdateExecution.RollbackNote(step));
+
+        step.Installs.Add("20.11.0 at /fnm/Node/20.11.0 (manager fnm)");
+        var note = UpdateExecution.RollbackNote(step)!;
+        Assert.StartsWith("Before: 20.11.0 at /fnm/Node/20.11.0 (manager fnm)", note);
+        Assert.Contains("reinstall the old version", note);
+    }
 }
