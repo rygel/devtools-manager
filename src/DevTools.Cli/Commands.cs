@@ -1345,14 +1345,15 @@ internal static class Commands
         var view = MachineView.Build(snapshot);
         var format = args.Value("format") ?? "mise";
 
-        // One project's own mise.toml instead of the machine-wide summary.
-        if (format == "mise" && args.Value("project") is { } projectPath)
+        // One project's own mise.toml or .tool-versions instead of the machine-wide summary.
+        if (format is "mise" or "tool-versions" && args.Value("project") is { } projectPath)
         {
             var wanted = Path.GetFullPath(projectPath);
             var match = snapshot.Projects.FirstOrDefault(p => string.Equals(Path.GetFullPath(p.Path), wanted,
                 OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal));
             if (match is null) { Console.Error.WriteLine("No indexed project at " + wanted + ". Run `devtools list` to see the indexed paths."); return 1; }
-            Console.Write(MiseExport.Build(match).Text);
+            var export = format == "mise" ? MiseExport.Build(match) : ToolVersionsExport.Build(match);
+            Console.Write(export.Text);
             return 0;
         }
 
@@ -1417,7 +1418,7 @@ internal static class Commands
                 break;
 
             default:
-                return Usage("devtools export --format mise|sdkmanrc|lock");
+                return Usage("devtools export --format mise|tool-versions|sdkmanrc|lock");
         }
 
         return 0;
@@ -1846,7 +1847,8 @@ internal static class Commands
         Out.Line();
         Out.Line("  " + Out.DimText("OTHER"));
         Out.Line("    devtools support              everything this build detects and manages");
-        Out.Line("    devtools export --format mise|sdkmanrc|lock");
+        Out.Line("    devtools export --format mise|tool-versions|sdkmanrc|lock");
+        Out.Line("      tool-versions and mise with --project PATH write one project's file");
         Out.Line("    devtools roots add|remove|list");
         Out.Line("    devtools version");
         Out.Line();
