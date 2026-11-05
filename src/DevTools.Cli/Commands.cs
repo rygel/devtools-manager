@@ -839,6 +839,45 @@ internal static class Commands
     /// Reading uses only the local cache; --refresh is the one thing that contacts the network.
     /// </summary>
     /// <summary>Active projects that use a toolchain which is outdated or whose release line has ended.</summary>
+    /// <summary>Patch status of the installed .NET SDKs, from <c>dotnet sdk check</c>. endoflife.date lists runtimes, not SDKs.</summary>
+    private static int OutdatedSdks(Args args)
+    {
+        var dotnet = PathSolver.Which("dotnet");
+        if (dotnet is null)
+        {
+            Console.Error.WriteLine("dotnet was not found on this process's PATH.");
+            return 1;
+        }
+
+        var (entries, error) = DotNetSdkCheck.Run(ProcessRunner.Shared, dotnet);
+        if (entries is null)
+        {
+            Console.Error.WriteLine("dotnet sdk check failed: " + error);
+            return 1;
+        }
+
+        if (args.Json)
+        {
+            JsonOut.Write(entries.Select(entry => new { version = entry.Version, status = entry.Status, latestPatch = entry.LatestPatch }));
+            return 0;
+        }
+
+        var table = new Table("VERSION", "STATUS");
+        foreach (var entry in entries)
+        {
+            var status = entry.PatchAvailable ? Out.YellowText(entry.Status)
+                : entry.Status == "Up to date." ? Out.GreenText(entry.Status)
+                : Out.RedText(entry.Status);
+            table.Add(entry.Version.PadRight(14), status);
+        }
+
+        table.Write();
+        var patches = entries.Count(entry => entry.PatchAvailable);
+        Out.Line();
+        Out.Line(Out.DimText($"{patches} of {entries.Count} SDK{(entries.Count == 1 ? "" : "s")} have a newer patch  ·  from `dotnet sdk check`"));
+        return 0;
+    }
+
     private static int OutdatedByProject(IndexSnapshot snapshot, IReadOnlyDictionary<DevTools.Core.Model.ToolKind, IReadOnlyList<DevTools.Providers.EolCycle>> data, Args args)
     {
         var today = DateOnly.FromDateTime(DateTime.Now);
@@ -902,6 +941,8 @@ internal static class Commands
             foreach (var error in refresh.Errors) Console.Error.WriteLine(Out.RedText("releases: ") + error);
             if (!args.Json) Out.Line(Out.DimText($"  fetched {refresh.Fetched}, failed {refresh.Errors.Count}"));
         }
+
+        if (args.Has("sdk")) return OutdatedSdks(args);
 
         var data = service.Load();
         if (data.Count == 0)
@@ -1886,7 +1927,7 @@ internal static class Commands
         Out.Line("    devtools install              plan missing toolchains (dry run)");
         Out.Line("      --apply --yes               execute the plan");
         Out.Line("    devtools changes [--json]     projects added, removed or changed since the previous scan");
-        Out.Line("    devtools outdated [--refresh] [--projects]  installed toolchains with a newer release; --projects lists the projects that use them");
+        Out.Line("    devtools outdated [--refresh] [--projects|--sdk]  installed toolchains with a newer release; --projects lists the projects that use them; --sdk shows .NET SDK patch status from `dotnet sdk check`");
         Out.Line("    devtools update [--tool NAME] [--outdated-only] [--refresh]   plan toolchain updates (dry run)");
         Out.Line("      --apply --yes --plan TOKEN  execute the plan (see docs/UPDATING.md)");
         Out.Line("    devtools prune              plan artifact cleanup (dry run)");

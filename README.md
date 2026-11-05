@@ -366,7 +366,7 @@ Safety properties, all enforced in code rather than convention:
 | `devtools env [path]` | shell environment for a project |
 | `devtools shell [path]` | open a shell with that environment |
 | `devtools install` | plan missing toolchains (dry run) |
-| `devtools outdated` | installed toolchains with a newer release, from the local endoflife.date cache; `--refresh` fetches it, `--json` for scripts. JDK and .NET SDK installs are not compared |
+| `devtools outdated` | installed toolchains with a newer release, from the local endoflife.date cache; `--refresh` fetches it, `--json` for scripts. JDK and .NET SDK installs are not compared; `--sdk` lists .NET SDK patch status from `dotnet sdk check` instead |
 | `devtools update [--tool NAME]` | plan toolchain updates using each manager's own documented update command (dry run); `--outdated-only` keeps steps known to be outdated, `--refresh` refreshes the release data, `--apply --yes --plan TOKEN` runs them and writes each to the audit log. The desktop app has the same flow in the Toolchains page. Every command and its source is in [docs/UPDATING.md](docs/UPDATING.md) |
 | `devtools prune` | plan artifact cleanup (dry run) |
 | `devtools migrate <tool> --to <v>` | rewrite version pins across every project |
