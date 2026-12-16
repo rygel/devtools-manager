@@ -2354,6 +2354,107 @@ internal static class Commands
     // ---------------------------------------------------------------- pin
 
 
+    /// <summary>
+    /// Makes one indexed toolchain its manager's global default, with the manager's documented command.
+    /// Dry run by default; managers with no documented non-interactive command print the manual route.
+    /// </summary>
+    public static int Default(Args args)
+    {
+        const string usage = "devtools default --tool <tool> --version <v> [--path P] [--apply --yes --plan TOKEN]";
+        var toolText = args.Value("tool");
+        var version = args.Value("version");
+        if (string.IsNullOrWhiteSpace(toolText) || string.IsNullOrWhiteSpace(version)) return Usage(usage);
+        if (!ToolKinds.TryParse(toolText, out var tool))
+        {
+            Out.Line(Out.RedText("unknown tool: ") + toolText);
+            return 2;
+        }
+
+        var store = Store();
+        var snapshot = store.Load();
+        if (snapshot is null) return RequireScan();
+
+        var path = args.Value("path");
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        var candidates = snapshot.Toolchains
+            .Where(t => t.Tool == tool && string.Equals(t.Version, version, StringComparison.OrdinalIgnoreCase) && !t.Stale)
+            .Where(t => path is null || string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(t.Path)),
+                Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)), comparison))
+            .ToList();
+        if (candidates.Count != 1)
+        {
+            var error = candidates.Count == 0
+                ? $"No indexed {ToolKinds.Display(tool)} {version} toolchain{(path is null ? "" : " at " + path)}; run devtools toolchains to see what is installed."
+                : $"{candidates.Count} indexed {ToolKinds.Display(tool)} {version} toolchains match; choose one with --path: " +
+                  string.Join(", ", candidates.Select(t => t.Path));
+            if (args.Json) JsonOut.Write(new { refused = true, error });
+            else Out.Line(Out.RedText("default refused: ") + error);
+            return 2;
+        }
+
+        var toolchain = candidates[0];
+        var plan = GlobalDefaultPlanner.Plan(toolchain);
+        if (!args.Has("apply"))
+        {
+            if (args.Json)
+            {
+                JsonOut.Write(new
+                {
+                    tool = ToolKinds.Display(tool), version = toolchain.Version, manager = toolchain.Manager, path = toolchain.Path,
+                    runnable = plan.Runnable, command = plan.Runnable ? plan.Display : null, warning = plan.Warning,
+                    manual = plan.ManualHint, plan = plan.Runnable ? plan.Token : null
+                });
+                return 0;
+            }
+
+            Out.Line();
+            Out.Line("  " + Out.BoldText($"default {ToolKinds.Display(tool)} {toolchain.Version}") +
+                     Out.DimText($"  {toolchain.Manager ?? "unknown manager"} · {toolchain.Path}"));
+            if (!plan.Runnable)
+            {
+                Out.Line("  " + Out.YellowText("manual: ") + plan.ManualHint);
+                Out.Line();
+                return 0;
+            }
+
+            Out.Line("  run: " + plan.Display);
+            if (plan.Warning is not null) Out.Line("  " + Out.YellowText(plan.Warning));
+            Out.Line("  plan " + plan.Token);
+            Out.Line();
+            Out.Line(Out.DimText("  dry run — nothing was run."));
+            Out.Line(Out.DimText("  apply it:       ") +
+                     $"devtools default --tool {ToolKinds.Display(tool)} --version {toolchain.Version} --path \"{toolchain.Path}\" --apply --yes --plan {plan.Token}");
+            Out.Line();
+            return 0;
+        }
+
+        if (!args.Has("yes") || string.IsNullOrWhiteSpace(args.Value("plan")))
+            return Usage("Review the default plan and provide --apply --yes --plan TOKEN.");
+
+        var run = GlobalDefaultExecution.Apply(store, tool, toolchain.Path, args.Value("plan")!);
+        if (args.Json)
+        {
+            JsonOut.Write(new
+            {
+                succeeded = run.Succeeded, planId = run.PlanId, error = run.Error,
+                items = run.Items.Select(item => new { target = item.Step.Target, outcome = item.Outcome, message = item.Message })
+            });
+        }
+        else if (run.Error is not null && run.Items.Count == 0)
+        {
+            Out.Line(Out.RedText("default refused: ") + run.Error);
+        }
+        else
+        {
+            foreach (var item in run.Items)
+                Out.Line("  " + (item.Failed ? Out.RedText(item.Outcome) : Out.GreenText(item.Outcome)) + "  " + item.Step.Target + "  " + item.Message);
+            if (run.Error is not null) Out.Line(Out.RedText("  " + run.Error));
+            Out.Line(Out.DimText("  plan id " + run.PlanId + "  (devtools undo " + run.PlanId + ")"));
+        }
+
+        return run.Succeeded ? 0 : run.Items.Count == 0 ? 2 : 1;
+    }
+
     public static int Pin(Args args)
     {
         var toolText = args.Value("tool");
@@ -2675,7 +2776,7 @@ internal static class Commands
         var pluginTools = pluginCatalog.Manifests.Select(manifest => manifest.Tool).ToHashSet();
 
         var inventoriedTools = ToolchainInventory.CreateBuiltIn(allowProbing: false).Tools.ToHashSet();
-        var managedTools = InstallPlanner.Managers.Keys.ToHashSet();
+        var managedTools = ToolKinds.All.Where(VersionManagers.IsInstallable).ToHashSet();
         var advisoryTools = ToolKinds.All
             .Where(tool => !inventoriedTools.Contains(tool) && !managedTools.Contains(tool))
             .ToHashSet();
@@ -2963,6 +3064,8 @@ internal static class Commands
         Out.Line("      --apply --yes --plan TOKEN  run the reviewed uninstalls; others stay manual");
         Out.Line("    devtools pin --tool <tool> --version <v> [PATH]   create or update one project's native pin file (dry run)");
         Out.Line("      --apply --yes --plan TOKEN  write the reviewed pin file");
+        Out.Line("    devtools default --tool <tool> --version <v> [--path P]   make one installed toolchain its manager's global default (dry run)");
+        Out.Line("      --apply --yes --plan TOKEN  run the reviewed set-default command");
         Out.Line("      supported: node · deno · python · jdk · ruby · dotnet · rust");
         Out.Line("    devtools clean-cache        plan package cache cleanup (opt-in, off by default)");
         Out.Line("      --json                      machine-readable plan and measured sizes");

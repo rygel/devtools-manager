@@ -123,6 +123,7 @@ public static class UndoPlanner
                 case "install":
                 case "update":
                 case "prune-toolchain":
+                case "global-default":
                     if (IsOk(entry))
                         AddReverseCommands(steps, entry);
                     break;
@@ -240,7 +241,7 @@ public static class UndoPlanner
             "migrate" => outcome == "ok",
             "pin" => outcome is "ok" or "created",
             "prune" or "cache-clean" => outcome == "trashed" && entry.Reversible,
-            "install" or "update" or "prune-toolchain" => outcome == "ok",
+            "install" or "update" or "prune-toolchain" or "global-default" => outcome == "ok",
             _ => false
         };
     }
@@ -527,6 +528,7 @@ public static class UndoPlanner
             {
                 "update" => $"No previous version was recorded for this update ({entry.Detail ?? entry.Target}); review the change manually.",
                 "install" => $"No uninstall command was recorded for {entry.Target}; remove it with the manager that installed it.",
+                "global-default" => $"No previous default was recorded for {entry.Target}; set the default you want with its manager.",
                 _ => $"No reinstall command was recorded for {entry.Target}; reinstall it with the manager that installed it."
             };
             steps.Add(ManualStep(entry, action, entry.Target, instruction));

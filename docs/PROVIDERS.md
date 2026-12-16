@@ -55,6 +55,9 @@ instead of being ignored.
 | `install_requires_network` | boolean | Whether the install step requires network access. Default `true`; only meaningful with `install`. |
 | `pin` | array of strings | Argv template for pinning a project to a version. Parsed and validated, but kept as a manual hint in this slice. |
 | `activate` | array of strings | Argv template for activating a version. Parsed and validated, but kept as a manual hint in this slice. |
+| `update` | array of strings | Argv template that `devtools update` runs for a toolchain this plugin manages. `{version}` is the installed version. |
+| `uninstall` | array of strings | Argv template that `devtools prune-toolchains` runs to remove one installed version. |
+| `default` | array of strings | Argv template that `devtools default` and the toolchain detail page run to make one installed version the global default. |
 
 ### Root globs
 
@@ -99,7 +102,7 @@ hanging the scan.
 
 ### Templates and placeholders
 
-`probe`, `install`, `pin` and `activate` are argv arrays, not shell command lines. Each
+`probe`, `install`, `pin`, `activate`, `update`, `uninstall` and `default` are argv arrays, not shell command lines. Each
 element must be a non-empty string with no control characters or newlines. These
 metacharacters are rejected inside any single argument: `|`, `;`, `<`, `>`, `&` alone
 or `&&`, backtick, and `$(`. A single `&` inside a longer argument (such as a URL query
@@ -107,11 +110,11 @@ string) is allowed. Validation messages point at the offending argument.
 
 Placeholders are substituted per argument without shell parsing:
 
-| Placeholder | `probe` | `install`, `pin`, `activate` |
+| Placeholder | `probe` | `install`, `pin`, `activate`, `update`, `uninstall`, `default` |
 |---|---|---|
 | `{tool}` | `ToolKinds.Display(tool)` (e.g. `rust` for `ToolKind.Rustc`) | same |
 | `{root}` | Candidate version directory being probed | Concrete prefix of the first `roots` entry, truncated before its first wildcard segment |
-| `{version}` | Rejected (version unknown) | Target version being installed/pinned/activated |
+| `{version}` | Rejected (version unknown) | Target version being installed/pinned/activated; for `update`, `uninstall` and `default`, the installed version |
 
 Unknown identifier placeholders such as `{foo}` are rejected. Other braces (for example
 JSON-looking arguments) are left literal.
@@ -141,6 +144,15 @@ guess a version.
 rendered command appears as a manual hint on the manual install step (or on the plugin
 install step's hint). No pin file is written and no environment patch is applied from a
 plugin manifest.
+
+### Commands for installed versions
+
+A toolchain a plugin discovers carries the plugin's `manager` name. For those toolchains the
+plugin is a version manager like the compiled-in ones (`VersionManagers` in the code): its
+`update`, `uninstall` and `default` templates are used by `devtools update`,
+`devtools prune-toolchains` and `devtools default`, and its `install` template rendered with
+the installed version is the reinstall command recorded for undo. A verb without a template
+stays manual. A compiled-in manager with the same name always wins.
 
 ### Diagnostics and failure isolation
 

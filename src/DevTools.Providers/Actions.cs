@@ -244,7 +244,7 @@ public static class InstallPlanner
     /// <summary>Which version manager handles each tool, in preference order.</summary>
     public static IReadOnlyDictionary<ToolKind, string[]> Managers => ManagerPreference;
 
-    public static bool IsAvailable(string manager) => IsManagerPresent(manager);
+    public static bool IsAvailable(string manager) => VersionManagers.IsPresent(manager);
 
     public static InstallPlan Build(MachineView view, string? onlyTool = null, string? onlyVersion = null, PluginCatalog? plugins = null)
     {
@@ -308,7 +308,7 @@ public static class InstallPlanner
         {
             // The new installation is not in the index yet; its manager, tool and version are all uninstall needs.
             // The path stands in for rustup's toolchain directory name, which is the installed version.
-            step.Reverse.Add(ToolchainPrunePlanner.Uninstall(new Toolchain
+            step.Reverse.Add(VersionManagers.Uninstall(new Toolchain
             {
                 Tool = missing.Tool, Version = step.Version, RawVersion = step.Version, Manager = manager, Path = step.Version
             }));
@@ -327,20 +327,6 @@ public static class InstallPlanner
                 Description = "choose a version that satisfies the declared constraint",
                 Hint = $"Choose a {ToolKinds.Display(tool)} version satisfying {missing.Constraint}; no version is selected automatically." };
 
-        // SDKMAN needs a distribution-qualified identifier ("21.0.2-tem"); a bare major
-        // cannot be installed by name, so ask instead of emitting a command that fails.
-        if (tool == ToolKind.Jdk && manager == "sdkman" && !version.Contains('-'))
-        {
-            return new PlannedStep
-            {
-                Tool = "jdk",
-                Version = version,
-                Description = $"pick a JDK {version} distribution",
-                Manual = true,
-                Hint = $"sdk list java   # then: sdk install java {version}.0.<patch>-tem"
-            };
-        }
-
         // A plugin install template is only consulted when no compiled-in manager applies.
         if (manager == "manual")
         {
@@ -354,31 +340,29 @@ public static class InstallPlanner
             return hintPlugin is null ? step : WithPluginHints(step, hintPlugin, version);
         }
 
-        return manager switch
-        {
-            "fnm" => Run("fnm", ["install", version], tool, version),
-            "nvm-windows" or "nvm" => Command("nvm", $"install {version}", tool, version,
-                hint: "nvm is a shell function: run it in a shell where nvm is loaded"),
-            "volta" => Run("volta", ["fetch", $"{ToolKinds.Display(tool)}@{version}"], tool, version),
-            "mise" => Run("mise", ["install", $"{ToolKinds.Display(tool)}@{version}"], tool, version),
-            "asdf" => Run("asdf", ["install", tool == ToolKind.Node ? "nodejs" : ToolKinds.Display(tool), version], tool, version),
-            "sdkman" => Command("sdk", $"install {SdkmanCandidate(tool)} {version}", tool, version,
-                hint: "sdk is a shell function: run 'source ~/.sdkman/bin/sdkman-init.sh' first"),
-            "pyenv" => Run("pyenv", ["install", "-s", version], tool, version),
-            "uv" => Run("uv", ["python", "install", version], tool, version),
-            "rustup" => Run("rustup", ["toolchain", "install", version], tool, version),
-            "rbenv" => Run("rbenv", ["install", "-s", version], tool, version),
-            "corepack" => Run("corepack", ["prepare", $"{ToolKinds.Display(tool)}@{version}"], tool, version),
-            "npm" => new PlannedStep { Tool = "npm", Version = version, Manual = true,
-                Description = "installing npm globally changes the active npm version",
-                Hint = $"npm install -g npm@{version}   (changes the global npm version)" },
-            "dvm" => Run("dvm", ["install", version], tool, version),
-            "zvm" => Run("zvm", ["i", version], tool, version),
-            "tfenv" => Run("tfenv", ["install", version], tool, version),
-            "juliaup" => Run("juliaup", ["add", version], tool, version),
-            _ => Manual(tool, version)
-        };
+        return VersionManagers.Install(manager, tool, version) is { } command
+            ? StepFrom(tool, version, command)
+            : Manual(tool, version);
     }
+
+    private static PlannedStep StepFrom(ToolKind tool, string version, ManagerCommand command) => command.Runnable
+        ? new PlannedStep
+        {
+            Tool = ToolKinds.Display(tool),
+            Version = version,
+            Description = command.Description,
+            FileName = command.FileName,
+            Arguments = command.Arguments.ToList(),
+            RequiresNetwork = true
+        }
+        : new PlannedStep
+        {
+            Tool = ToolKinds.Display(tool),
+            Version = version,
+            Description = command.Description,
+            Manual = true,
+            Hint = command.Instruction ?? command.Display
+        };
 
     private static PlannedStep Manual(ToolKind tool, string version) => tool switch
     {
@@ -481,16 +465,6 @@ public static class InstallPlanner
         _ => $"no supported version manager for {ToolKinds.Display(tool)}; install one first"
     };
 
-    private static PlannedStep Run(string file, string[] args, ToolKind tool, string version) => new()
-    {
-        Tool = ToolKinds.Display(tool),
-        Version = version,
-        Description = $"install {ToolKinds.Display(tool)} {version}",
-        FileName = file,
-        Arguments = args.ToList(),
-        RequiresNetwork = true
-    };
-
     private static PlannedStep PluginInstallStep(PluginManifest manifest, ToolKind tool, string version)
     {
         var argv = manifest.RenderInstall(version);
@@ -532,15 +506,6 @@ public static class InstallPlanner
         return hints;
     }
 
-    private static PlannedStep Command(string file, string arguments, ToolKind tool, string version, string hint) => new()
-    {
-        Tool = ToolKinds.Display(tool),
-        Version = version,
-        Description = $"install {ToolKinds.Display(tool)} {version}",
-        Manual = true,
-        Hint = $"{file} {arguments}   ({hint})"
-    };
-
     private static string ChooseManager(ToolKind tool, List<Toolchain>? installed)
     {
         var preference = ManagerPreference.TryGetValue(tool, out var list) ? list : ["manual"];
@@ -557,47 +522,12 @@ public static class InstallPlanner
         // Presence of the manager on disk is enough, even with nothing installed yet.
         foreach (var candidate in preference)
         {
-            if (IsManagerPresent(candidate)) return candidate;
+            if (VersionManagers.IsPresent(candidate)) return candidate;
         }
 
         // No manager at all: emitting "fnm install ..." would just fail, so say so instead.
         return "manual";
     }
-
-    private static bool IsManagerPresent(string manager) => manager switch
-    {
-        "fnm" => PathSolver.Which("fnm") is not null,
-        "nvm" or "nvm-windows" => Directory.Exists(Path.Combine(PlatformPaths.Home, ".nvm"))
-                                 || Directory.Exists(Path.Combine(
-                                     Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "nvm")),
-        "sdkman" => Directory.Exists(Path.Combine(PlatformPaths.Home, ".sdkman")),
-        "pyenv" => Directory.Exists(Path.Combine(PlatformPaths.Home, ".pyenv")),
-        "rustup" => Directory.Exists(Path.Combine(PlatformPaths.Home, ".rustup")),
-        "rbenv" => Directory.Exists(Path.Combine(PlatformPaths.Home, ".rbenv")),
-        "volta" => Directory.Exists(Path.Combine(PlatformPaths.Home, ".volta")),
-        "asdf" => Directory.Exists(Path.Combine(PlatformPaths.Home, ".asdf")),
-        "mise" => PathSolver.Which("mise") is not null,
-        "uv" => PathSolver.Which("uv") is not null,
-        "corepack" => PathSolver.Which("corepack") is not null,
-        "npm" => PathSolver.Which("npm") is not null,
-        "dvm" => PathSolver.Which("dvm") is not null
-                 || Directory.Exists(Path.Combine(PlatformPaths.Home, ".dvm")),
-        "zvm" => PathSolver.Which("zvm") is not null
-                 || Directory.Exists(Path.Combine(PlatformPaths.Home, ".zvm")),
-        "tfenv" => PathSolver.Which("tfenv") is not null
-                   || Directory.Exists(Path.Combine(PlatformPaths.Home, ".tfenv")),
-        "juliaup" => PathSolver.Which("juliaup") is not null,
-        _ => false
-    };
-
-    private static string SdkmanCandidate(ToolKind tool) => tool switch
-    {
-        ToolKind.Jdk => "java",
-        ToolKind.Gradle => "gradle",
-        ToolKind.Maven => "maven",
-        ToolKind.Kotlin => "kotlin",
-        _ => ToolKinds.Display(tool)
-    };
 
     private static string CleanVersion(MissingToolchain missing)
     {

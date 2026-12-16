@@ -41,3 +41,11 @@ change. Code: `AuditEntry`.
 as an argv array, or a manual instruction when the manager cannot run it unattended. It is
 recorded when the step runs, by the same provider code that built the forward command, so undo
 never parses the text fields. Code: `ManagerCommand`.
+
+**Version manager**: a Provider (DESIGN.md §2) that installs and switches versions of tools, such as
+fnm, sdkman, rustup or a plugin manifest with command templates. One entry holds all of its
+commands: install, update, uninstall, reinstall and set default. Code: `VersionManager`,
+`VersionManagers`.
+
+**Installable**: a tool one of whose preferred managers documents an install command for it. The
+CLI's `devtools support` and the desktop Supported page both use this one definition.

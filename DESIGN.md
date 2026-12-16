@@ -658,6 +658,12 @@ trait Provider {
 }
 ```
 
+**As built.** Discovery is `IToolchainProvider` per tool. The commands a version manager documents
+(install, update, uninstall, reinstall, set default) live together in one `VersionManager` entry per
+manager in `VersionManagers`; the planners for install, update, prune, global default and undo ask it
+for argv and hold no switch over manager names. A plugin manifest with command templates becomes one
+more entry.
+
 `EnvPatch` is the heart of shell integration: a provider returns
 `{ PATH_PREPEND: [..], JAVA_HOME: .. }` rather than executing a shell command, so
 `devtools env` composes multiple providers into one environment deterministically without
@@ -1115,6 +1121,7 @@ devtools shell [PATH] [--shell …]      # spawn interactive shell with env appl
 devtools toolchains [--tool node] [--unused] [--json]
 devtools install --plan                 # from `devtools doctor --json` output
 devtools pin --tool node --version 20.11.0 [PATH]
+devtools default --tool node --version 20.11.0 [--path P]   # manager's global default
 devtools prune [--unused-toolchains] [--artifacts] [--dry-run|--apply]
 devtools disk [--by project|toolchain|cache] [--json]
 devtools export [--format mise|sdkmanrc|devtools.lock|setup.md]

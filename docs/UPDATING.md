@@ -139,4 +139,4 @@ Which manager owns an executable can be read from the system: `dpkg -S <file>` o
 
 ## Adding a rule
 
-Rules live in `src/DevTools.Providers/Updates.cs`, in `UpdatePlanner.StepsFor`. A rule needs a command the manager's documentation gives, a form that needs no prompt, and a source to record in the table above. A manager that is a shell function, or whose documentation shows no non-interactive form, becomes a manual step. Add a test in `tests/DevTools.Tests/UpdatePlannerTests.cs` for the command it produces.
+Rules live with each manager in `src/DevTools.Providers/VersionManagers.cs` (its `Update` verb, next to its install, uninstall, reinstall and set-default commands); tools on PATH owned by a package manager are in `UpdatePlanner.SystemSteps` in `src/DevTools.Providers/Updates.cs`. A rule needs a command the manager's documentation gives, a form that needs no prompt, and a source to record in the table above. A manager that is a shell function, or whose documentation shows no non-interactive form, becomes a manual step. Add a test in `tests/DevTools.Tests/UpdatePlannerTests.cs` for the command it produces.

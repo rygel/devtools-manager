@@ -24,6 +24,9 @@ public static class GlobalDefaultExecution
                     candidate.Tool == tool && string.Equals(candidate.Path, toolchainPath, comparison));
                 if (toolchain is null) return ActionPlan.Refused("The toolchain is no longer in the index; rescan and try again.");
                 var plan = GlobalDefaultPlanner.Plan(toolchain);
+                // Taking this back means making the previous default the default again.
+                var previous = snapshot.Toolchains.FirstOrDefault(candidate =>
+                    candidate.Tool == tool && candidate.IsGlobalDefault && !string.Equals(candidate.Path, toolchainPath, comparison));
                 if (!plan.Runnable || plan.FileName is null)
                     return ActionPlan.Refused(plan.ManualHint ?? "No documented set-default command for this toolchain.");
                 return new ActionPlan
@@ -39,7 +42,8 @@ public static class GlobalDefaultExecution
                             FileName = plan.FileName,
                             Arguments = plan.Arguments,
                             Timeout = TimeSpan.FromMinutes(2),
-                            SuccessMessage = $"Ran {plan.Display}. Rescan to refresh the default marker."
+                            SuccessMessage = $"Ran {plan.Display}. Rescan to refresh the default marker.",
+                            Reverse = previous is null ? null : [VersionManagers.SetDefault(previous)]
                         }
                     ]
                 };
