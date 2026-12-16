@@ -43,6 +43,7 @@ public sealed partial class MainWindow
             return new DiskRow(p, x.Machine.View, x.Machine.IsWsl, largest > 0 ? (p.SizeBytes ?? 0) / (double)largest : 0, plain);
         }).ToArray();
         PopulateDisk();
+        RenderToolchainsAndCaches();
         _cleanupTargets.ItemsSource = Array.Empty<CleanupRow>();
         RefreshEnvironmentChoices();
         PopulateDashboard();
@@ -80,6 +81,8 @@ public sealed partial class MainWindow
     private void PopulateProjects()
     {
         var query = _search.Text?.Trim() ?? "";
+        var selected = _projects.SelectedItem as ProjectRow;
+        var selectedKey = selected is null ? null : ProjectKey(selected);
         var rows = Machines().SelectMany(machine => machine.View.Projects.Where(p => p.Project.State == ProjectState.Active)
             .Where(p => _problemsOnly.IsChecked != true || p.HasProblems)
             .Where(p => query.Length == 0 || (p.Project.DisplayName + " " + p.Project.Path + " " + string.Join(" ", p.Project.Ecosystems) + " " + string.Join(" ", p.Project.Frameworks.Select(f => f.Name)))
@@ -90,12 +93,19 @@ public sealed partial class MainWindow
                 var status = project.Stale ? "stale scan" : project.Incomplete ? "incomplete" : project.HasCiDrift ? "CI drift" : p.HasProblems ? "needs attention" : "ok";
                 return new ProjectRow(p, machine.View, machine.IsWsl, status);
             })).ToArray();
+        _bulkRowsByKey.Clear();
+        foreach (var row in rows) _bulkRowsByKey[ProjectKey(row)] = row;
+        if (_bulkSelectedKeys.RemoveWhere(key => !_bulkRowsByKey.ContainsKey(key)) > 0)
+            InvalidateBulkPlans();
         _projects.ItemsSource = rows;
+        if (selectedKey is not null && _bulkRowsByKey.TryGetValue(selectedKey, out var restored))
+            _projects.SelectedItem = restored;
         _projectCount.Text = rows.Length.ToString("N0") + (rows.Length == 1 ? " project" : " projects");
         _projectsEmpty.Text = _view is null && _wslViews.Count == 0
             ? "No projects yet. Add scan roots in Settings, then press Scan roots."
             : "No projects match the current filters.";
         _projectsEmpty.IsVisible = rows.Length == 0;
+        UpdateBulkPanel();
     }
 
     /// <summary>Folder, terminal and editor shortcuts act on a local path, so they are off for projects inside WSL.</summary>

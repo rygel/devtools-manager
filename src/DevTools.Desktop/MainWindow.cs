@@ -39,9 +39,11 @@ public sealed partial class MainWindow : Window, IDisposable
         ];
 
     private readonly SqliteStore _store;
+    private readonly CacheCleanupContext? _cacheContext;
     private readonly EndOfLifeService _eol;
     private bool _checkEol;
     private bool _eolRefreshing;
+    private bool _disposed;
 
     /// <summary>
     /// Checks end-of-life data again every six hours while the app is open. The refresh itself only contacts
@@ -102,9 +104,10 @@ public sealed partial class MainWindow : Window, IDisposable
     private CancellationTokenSource? _installCancellation;
     private int _activeProbes;
 
-    public MainWindow(string? storeDirectory = null)
+    public MainWindow(string? storeDirectory = null, CacheCleanupContext? cacheContext = null)
     {
         _store = new SqliteStore(storeDirectory ?? PlatformPaths.ApplicationData);
+        _cacheContext = cacheContext;
         _eol = new EndOfLifeService(_store.Root);
         _checkEol = ReadCheckEol();
         _eolTimer.Tick += (_, _) => StartEolRefresh();
@@ -496,6 +499,8 @@ public sealed partial class MainWindow : Window, IDisposable
 
     public void Dispose()
     {
+        if (_disposed) return;
+        _disposed = true;
         _eolTimer.Stop();
         _shutdown.Cancel();
         _shutdown.Dispose();

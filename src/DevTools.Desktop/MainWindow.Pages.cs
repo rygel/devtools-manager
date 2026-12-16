@@ -54,10 +54,11 @@ public sealed partial class MainWindow
         _problemsOnly.Margin = new Thickness(16, 0, 0, 0);
         _projectCount.Margin = new Thickness(16, 0, 0, 0);
         _projectCount.VerticalAlignment = VerticalAlignment.Center;
-        var toolbar = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"), Margin = new Thickness(0, 0, 0, 12) };
+        var toolbar = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto,Auto"), Margin = new Thickness(0, 0, 0, 12) };
         toolbar.Children.Add(_search);
         toolbar.Children.Add(WithColumn(_problemsOnly, 1));
-        toolbar.Children.Add(WithColumn(_projectCount, 2));
+        toolbar.Children.Add(WithColumn(_multiSelect, 2));
+        toolbar.Children.Add(WithColumn(_projectCount, 3));
 
         var list = new Grid { Children = { _projects, EmptyOverlay(_projectsEmpty) } };
         _openFolder.Click += (_, _) => Launch(LaunchKind.Folder, "folder");
@@ -66,7 +67,8 @@ public sealed partial class MainWindow
         _copyMise.Click += async (_, _) => await CopyMiseAsync();
         var shortcuts = new WrapPanel { Orientation = Orientation.Horizontal, Children = { _openFolder, _openTerminal, _openEditor, _copyMise } };
         foreach (var shortcut in shortcuts.Children) shortcut.Margin = new Thickness(0, 0, 6, 6);
-        var detail = DetailPane(new StackPanel { Spacing = 14, Children = { _projectDetail, _copyEnvironment, shortcuts } });
+        var bulkPanel = BuildBulkActionsPanel();
+        var detail = DetailPane(new StackPanel { Spacing = 14, Children = { bulkPanel, _projectDetail, _copyEnvironment, shortcuts } });
         _projectShortcuts = shortcuts;
         return new Grid
         {
@@ -75,7 +77,7 @@ public sealed partial class MainWindow
         };
     }
 
-    private static Control ProjectRowView(ProjectRow? row)
+    private Control ProjectRowView(ProjectRow? row)
     {
         if (row is null) return new Panel();
         var project = row.View.Project;
@@ -83,12 +85,39 @@ public sealed partial class MainWindow
         var name = Ui.Text(project.DisplayName, 13, bold: true, wrap: false);
         var path = Ui.Dim(project.Path, 11, mono: true, wrap: false);
         var text = new StackPanel { Spacing = 2, Children = { name, path } };
-        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 12 };
+        var multiSelect = _multiSelect.IsChecked == true;
+        var grid = new Grid
+        {
+            ColumnDefinitions = multiSelect ? new ColumnDefinitions("Auto,Auto,*,Auto") : new ColumnDefinitions("Auto,*,Auto"),
+            ColumnSpacing = 12
+        };
+        var column = 0;
+        if (multiSelect)
+        {
+            var key = ProjectKey(row);
+            var check = new BulkProjectCheckBox
+            {
+                Name = "BulkProjectCheckBox",
+                SelectionKey = key,
+                ProjectPath = project.Path,
+                ProjectName = project.DisplayName,
+                IsWslProject = row.IsWsl,
+                IsChecked = _bulkSelectedKeys.Contains(key),
+                VerticalAlignment = VerticalAlignment.Top,
+                Margin = new Thickness(0, 2, 0, 0)
+            };
+            AutomationProperties.SetName(check, "Select " + project.DisplayName + " for bulk actions");
+            ToolTip.SetTip(check, row.IsWsl
+                ? "WSL project: excluded from local bulk actions"
+                : "Select " + project.DisplayName + " for bulk actions");
+            check.IsCheckedChanged += (_, _) => SetBulkSelected(check.SelectionKey, check.IsChecked == true);
+            grid.Children.Add(WithColumn(check, column++));
+        }
         var dot = Ui.Dot(StatusColor(row.Status));
         dot.VerticalAlignment = VerticalAlignment.Top;
         dot.Margin = new Thickness(0, 5, 0, 0);
-        grid.Children.Add(dot);
-        grid.Children.Add(WithColumn(text, 1));
+        grid.Children.Add(WithColumn(dot, column++));
+        grid.Children.Add(WithColumn(text, column++));
         var eco = Ui.Dim(ecosystems, 11, wrap: false);
         eco.MaxWidth = 150;
         eco.TextTrimming = TextTrimming.CharacterEllipsis;
@@ -102,7 +131,7 @@ public sealed partial class MainWindow
             if (project.Frameworks.Count > 2) chips.Children.Add(Ui.Chip("+" + (project.Frameworks.Count - 2)));
             tags.Children.Add(chips);
         }
-        grid.Children.Add(WithColumn(tags, 2));
+        grid.Children.Add(WithColumn(tags, column));
         AutomationProperties.SetName(grid, row.Status == "ok" ? project.DisplayName : project.DisplayName + ", " + row.Status);
         return grid;
     }
@@ -389,9 +418,11 @@ public sealed partial class MainWindow
         };
         _diskCount.Margin = new Thickness(16, 0, 0, 0);
         _diskCount.VerticalAlignment = VerticalAlignment.Center;
-        var toolbar = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Thickness(0, 0, 0, 12) };
-        toolbar.Children.Add(_diskSearch);
-        toolbar.Children.Add(WithColumn(_diskCount, 1));
+        InitializeDiskModeControls();
+        var toolbar = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 14, Margin = new Thickness(0, 0, 0, 12) };
+        toolbar.Children.Add(_diskMode);
+        toolbar.Children.Add(WithColumn(_diskSearch, 1));
+        toolbar.Children.Add(WithColumn(_diskCount, 2));
         _cleanupTargets.ItemTemplate = new FuncDataTemplate<CleanupRow>((row, _) => CleanupRowView(row));
         _cleanupTargets.Height = 170;
         _inspectCleanup.Click += async (_, _) =>
@@ -417,19 +448,40 @@ public sealed partial class MainWindow
             _moveToTrash,
             Ui.Dim("Targets go to the system trash, not straight to deletion. Sizes are logical file bytes.", 11)
         }});
+        var projectsPanel = new Grid
+        {
+            RowDefinitions = new RowDefinitions("Auto,*"),
+            Children =
+            {
+                BuildProjectTreemapSection(),
+                WithRow(MasterDetail(_disk, detail), 1)
+            }
+        };
+        _diskProjectsPanel = projectsPanel;
+        _diskToolchainsPanel = BuildToolchainsAndCachesPage();
+        _diskToolchainsPanel.IsVisible = false;
+        var host = new Grid();
+        host.Children.Add(_diskProjectsPanel);
+        host.Children.Add(_diskToolchainsPanel);
         return new Grid
         {
             RowDefinitions = new RowDefinitions("Auto,*"),
-            Children = { toolbar, WithRow(MasterDetail(_disk, detail), 1) }
+            Children = { toolbar, WithRow(host, 1) }
         };
+    }
+
+    private DiskRow[] FilteredDiskRows()
+    {
+        var query = _diskSearch.Text?.Trim() ?? "";
+        return _allDiskRows.Where(row => query.Length == 0 ||
+            row.Plain.Contains(query, StringComparison.OrdinalIgnoreCase)).ToArray();
     }
 
     /// <summary>Filters the disk list by name, path or environment. The selection survives while the filter still shows it.</summary>
     private void PopulateDisk()
     {
         var query = _diskSearch.Text?.Trim() ?? "";
-        var rows = _allDiskRows.Where(row => query.Length == 0 ||
-            row.Plain.Contains(query, StringComparison.OrdinalIgnoreCase)).ToArray();
+        var rows = FilteredDiskRows();
         var selected = _disk.SelectedItem as DiskRow;
         _disk.ItemsSource = rows;
         if (selected is not null)
@@ -437,6 +489,7 @@ public sealed partial class MainWindow
         _diskCount.Text = query.Length == 0
             ? _allDiskRows.Length.ToString("N0") + (_allDiskRows.Length == 1 ? " project" : " projects")
             : rows.Length.ToString("N0") + " of " + _allDiskRows.Length.ToString("N0");
+        RenderProjectTreemap(rows);
     }
 
     private static Control DiskRowView(DiskRow? row)
@@ -500,16 +553,7 @@ public sealed partial class MainWindow
         var tools = MakeList();
         tools.Name = "MigrationTools";
         tools.Height = 214;
-        tools.ItemsSource = new ToolChoice[]
-        {
-            new("node", "Node.js", ".nvmrc, package.json and version managers"),
-            new("deno", "Deno", ".dvmrc and version managers"),
-            new("python", "Python", ".python-version, pyproject.toml and version managers"),
-            new("jdk", "JDK", ".java-version and version managers"),
-            new("gradle", "Gradle", "wrapper distribution URL; checksum files need manual handling"),
-            new("ruby", "Ruby", ".ruby-version and version managers"),
-            new("dotnet", ".NET SDK", "global.json")
-        };
+        tools.ItemsSource = MigrationToolChoices.Create();
         tools.ItemTemplate = new FuncDataTemplate<ToolChoice>((choice, _) => new StackPanel { Spacing = 1, Children =
         {
             Ui.Text(choice?.Name, 13, bold: true, wrap: false), Ui.Dim(choice?.Detail, 11, wrap: false)

@@ -1,3 +1,4 @@
+using Avalonia.Controls;
 using DevTools.Core.Model;
 using DevTools.Providers;
 using DevTools.Store;
@@ -33,6 +34,21 @@ public sealed record ProjectRow(ProjectView View, MachineView Machine, bool IsWs
 public sealed record ToolRow(Toolchain Toolchain, MachineView Machine, bool IsWsl, int UsedBy, string Plain, EolAssessment? Eol = null) : IRow;
 
 public sealed record DiskRow(ProjectRecord Project, MachineView Machine, bool IsWsl, double Share, string Plain) : IRow;
+
+public sealed record ToolchainDiskRow(Toolchain Toolchain, MachineView Machine, bool IsWsl, long? MeasuredBytes,
+    bool Unknown, string SizeText, string Plain) : IRow;
+
+public sealed record CacheDiskRow(CachePlanEntry Entry, long? MeasuredBytes, bool Unknown, bool Present, string SizeText,
+    string Plain) : IRow;
+
+/// <summary>Row checkbox in multi-select mode; carries the project identity used for bulk plans.</summary>
+public sealed class BulkProjectCheckBox : CheckBox
+{
+    public string SelectionKey { get; init; } = "";
+    public string ProjectPath { get; init; } = "";
+    public string ProjectName { get; init; } = "";
+    public bool IsWslProject { get; init; }
+}
 
 public sealed record CleanupRow(ArtifactTarget? Local, WslCleanupTarget? Remote, string ProjectPath, string? Distribution,
     string Path, string Size, bool Available, string Plain) : IRow;

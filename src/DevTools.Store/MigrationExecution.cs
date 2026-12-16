@@ -8,13 +8,25 @@ public sealed record MigrationResult(bool Succeeded, IReadOnlyList<MigrationItem
 /// <summary>Rebuilds and verifies the reviewed migration while holding the store lock.</summary>
 public static class MigrationExecution
 {
-    public static MigrationResult Apply(SqliteStore store, MigrationOptions options, string fingerprint)
+    /// <summary>
+    /// Apply a reviewed migration. When <paramref name="projectPaths"/> is given, only those
+    /// projects participate in planning and changing files; null keeps the CLI-wide behavior.
+    /// </summary>
+    public static MigrationResult Apply(SqliteStore store, MigrationOptions options, string fingerprint,
+        IReadOnlyCollection<string>? projectPaths = null)
     {
         using var operationLock = store.TryAcquireScanLock();
         if (operationLock is null) return new(false, [], "Another operation is using this index.");
         var snapshot = store.Load();
         if (snapshot is null) return new(false, [], "The index is unavailable.");
-        var plan = MigrationPlanner.Plan(snapshot.Projects.Where(project => !project.Stale), options);
+        var projects = snapshot.Projects.Where(project => !project.Stale);
+        if (projectPaths is not null)
+        {
+            var comparison = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+            var selected = new HashSet<string>(projectPaths, comparison);
+            projects = projects.Where(project => selected.Contains(project.Path));
+        }
+        var plan = MigrationPlanner.Plan(projects, options);
         if (!string.Equals(plan.Fingerprint, fingerprint, StringComparison.OrdinalIgnoreCase))
             return new(false, [], "The migration plan changed. Review it again.");
         var planId = Guid.NewGuid().ToString("N");
