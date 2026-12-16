@@ -41,7 +41,7 @@ No batch is considered done from a sub-agent summary alone.
 |---|---|---|
 | #2 | Advisory-only launcher requirements reported as missing toolchains | Done in `9dc3f07` |
 | #3 | Stable project identity across folder moves | Done in `27a41fd` |
-| #4 | Incremental rescans with marker metadata cache | Queued after #3 |
+| #4 | Incremental rescans with marker metadata cache | In implementation |
 | #5 | Filesystem watching / journal replay | Queued after #4 |
 | #6 | Labelled corpus and benchmark gates | Queued; benchmark design can start after #4 |
 
@@ -52,7 +52,7 @@ No batch is considered done from a sub-agent summary alone.
 | #7 | Integrate stacked branches, CI, license, versioning, current artifacts | Queued; CI workflow can be prepared in parallel once the first batch lands |
 | #8 | Linux/macOS runtime, desktop accessibility and large-list performance validation | Queued after #7 |
 | #9 | Refresh Avalonia, SQLite and test-stack dependencies to compatible current versions | Queued after the first batch |
-| #23 | macOS trash-backed cleanup | Queued |
+| #23 | macOS trash-backed cleanup | In implementation |
 | #24 | Remove or reintegrate orphan `DevTools.Server` | Done in `def42f9` |
 
 ### Support accuracy and documentation
@@ -81,8 +81,8 @@ No batch is considered done from a sub-agent summary alone.
 
 | Issue | Gap | Status |
 |---|---|---|
-| #17 | Full Gradle version-catalog resolution | Queued |
-| #18 | Expand lockfile vulnerability audit coverage | Queued |
+| #17 | Full Gradle version-catalog resolution | In implementation |
+| #18 | Expand lockfile vulnerability audit coverage | In implementation |
 | #19 | Dockerfile and devcontainer drift comparison | Done in `b315bc9` |
 | #20 | Erlang inventory and requirements | Done in `7bfdf80` |
 | #21 | Winget ownership detection and Python.org update route | Done in `ad8db5b` |
@@ -140,3 +140,4 @@ Do not describe a build as release-ready until all of the following are true:
 - current `win`/`linux`/`macos` artifacts are built from the release commit,
 - Linux/macOS runtime smoke tests have actually run on those platforms,
 - stale `dist/` binaries from earlier prototypes are removed or regenerated.
+
