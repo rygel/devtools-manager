@@ -39,6 +39,7 @@ public static class Program
                 "prune" => Commands.Prune(args),
                 "pin" => Commands.Pin(args),
                 "clean-cache" => Commands.CleanCache(args),
+                "undo" => Commands.Undo(args),
                 "migrate" => Commands.Migrate(args),
                 "disk" => Commands.Disk(args),
                 "export" => Commands.Export(args),

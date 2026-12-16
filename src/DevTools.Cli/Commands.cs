@@ -1612,6 +1612,118 @@ internal static class Commands
         return run.Succeeded ? 0 : 1;
     }
 
+    // ---------------------------------------------------------------- undo
+
+    public static int Undo(Args args)
+    {
+        var store = Store();
+        if (args.Has("list"))
+        {
+            var plans = UndoPlanner.ListPlans(store);
+            if (args.Json)
+            {
+                JsonOut.Write(plans);
+                return 0;
+            }
+
+            Out.Line();
+            Out.Line("  " + Out.BoldText("recent undoable plans"));
+            if (plans.Count == 0)
+                Out.Line("    " + Out.DimText("none"));
+            foreach (var item in plans)
+                Out.Line($"    {item.PlanId}  {item.Actions}  {Out.DimText(Format.Relative(item.LastAt))}  {item.Summary}");
+            Out.Line();
+            Out.Line(Out.DimText("  devtools undo <plan-id>    review the undo plan (dry run)"));
+            Out.Line();
+            return 0;
+        }
+
+        if (args.Positional.Count != 1)
+            return Usage("devtools undo <plan-id> [--apply --yes --plan TOKEN] | devtools undo --list");
+
+        var planId = args.Positional[0];
+        if (args.Json && !args.Has("apply"))
+        {
+            var jsonPlan = UndoPlanner.Plan(store, planId);
+            JsonOut.Write(jsonPlan);
+            return jsonPlan.Error is null ? 0 : 2;
+        }
+
+        if (args.Json && args.Has("apply"))
+        {
+            var jsonResult = UndoExecution.Apply(store, planId, args.Has("yes"), args.Value("plan"));
+            JsonOut.Write(jsonResult);
+            return jsonResult.Succeeded ? 0 : jsonResult.Items.Count == 0 ? 2 : 1;
+        }
+
+        var plan = UndoPlanner.Plan(store, planId);
+        if (plan.Error is not null)
+        {
+            if (args.Has("apply"))
+            {
+                var failed = UndoExecution.Apply(store, planId, args.Has("yes"), args.Value("plan"));
+                Out.Line(Out.RedText(failed.Error ?? plan.Error));
+            }
+            else
+            {
+                Out.Line(Out.RedText(plan.Error));
+            }
+            return 2;
+        }
+
+        Out.Line();
+        Out.Line("  " + Out.BoldText("undo ") + plan.PlanId);
+        Out.Line("  plan " + plan.Token);
+        Out.Line();
+        foreach (var step in plan.Steps)
+        {
+            var outcome = step.Outcome switch
+            {
+                "refused" => Out.RedText("refused "),
+                "skipped" => Out.DimText("skipped "),
+                "manual" => Out.YellowText("manual  "),
+                _ => Out.GreenText("planned ")
+            };
+            Out.Line($"    {outcome} {step.Action}  {step.Target}");
+            Out.Line("      " + step.Command);
+            if (!string.Equals(step.Message, step.Command, StringComparison.Ordinal))
+                Out.Line("      " + Out.DimText(step.Message));
+        }
+
+        Out.Line();
+        if (!args.Has("apply"))
+        {
+            Out.Line(Out.DimText("  dry run — nothing was changed."));
+            Out.Line(Out.DimText("  apply it: devtools undo " + plan.PlanId + " --apply --yes --plan " + plan.Token));
+            return 0;
+        }
+
+        var result = UndoExecution.Apply(store, planId, args.Has("yes"), args.Value("plan"));
+        // The plan may have changed between review and apply; print the fresh token when it did.
+        if (result.Items.Count == 0)
+        {
+            if (result.Error is not null) Out.Line(Out.RedText(result.Error));
+            if (!string.Equals(result.PlanToken, plan.Token, StringComparison.OrdinalIgnoreCase) && result.PlanToken.Length > 0)
+                Out.Line(Out.DimText("  current undo plan token: " + result.PlanToken));
+            return 2;
+        }
+
+        foreach (var item in result.Items)
+        {
+            var outcome = item.Outcome switch
+            {
+                "ok" => Out.GreenText("ok      "),
+                "skipped" => Out.DimText("skipped "),
+                "manual" => Out.YellowText("manual  "),
+                "refused" => Out.RedText("refused "),
+                _ => Out.RedText("failed  ")
+            };
+            Out.Line($"    {outcome} {item.Action}  {item.Target}  {item.Message}");
+        }
+        if (result.Error is not null) Out.Line(Out.RedText(result.Error));
+        return result.Succeeded ? 0 : 1;
+    }
+
     private static int PruneToolchains(Args args)
     {
         if (args.Has("artifact") || args.Has("older-than") || args.Has("project"))
@@ -2931,6 +3043,9 @@ internal static class Commands
         Out.Line("    devtools clean-cache        plan package cache cleanup (opt-in, off by default)");
         Out.Line("      --json                      machine-readable plan and measured sizes");
         Out.Line("      --apply --yes --plan TOKEN  run the reviewed cache steps (never part of prune)");
+        Out.Line("    devtools undo <plan-id>      review reversing a recent plan (dry run)");
+        Out.Line("      --list                      recent undoable audit plan ids (--json for scripts)");
+        Out.Line("      --apply --yes --plan TOKEN  restore backups/trash or run documented inverse commands");
         Out.Line("    devtools migrate <tool>       rewrite version pins across projects");
         Out.Line("      --to 24 [--from 18] [--diff] [--apply --yes]");
         Out.Line("      --include-ranges            also rewrite engines/requires ranges");
