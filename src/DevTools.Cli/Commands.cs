@@ -714,7 +714,7 @@ internal static class Commands
         foreach (var error in read.Errors) Console.Error.WriteLine(Out.RedText("audit: ") + error);
         if (read.Dependencies.Count == 0)
         {
-            Console.Error.WriteLine("No package-lock.json, Cargo.lock, uv.lock or Gemfile.lock with resolved packages in " + directory +
+            Console.Error.WriteLine("No supported lockfile (package-lock.json, pnpm-lock.yaml, yarn.lock, Cargo.lock, uv.lock, poetry.lock, Pipfile.lock, Gemfile.lock, composer.lock or packages.lock.json) with resolved packages in " + directory +
                 ". Only locked versions are checked, because a manifest range does not say what is installed.");
             return read.Errors.Count > 0 ? 2 : 1;
         }
@@ -1970,7 +1970,7 @@ internal static class Commands
         Out.Line("    devtools doctor [path]        machine (or project) health");
         Out.Line("    devtools toolchains           every installed toolchain");
         Out.Line("    devtools frameworks           frameworks your projects declare");
-        Out.Line("    devtools audit PATH           known vulnerabilities in a project's locked npm, Cargo, PyPI (uv.lock) and RubyGems dependencies (contacts osv.dev)");
+        Out.Line("    devtools audit PATH           known vulnerabilities in a project's locked dependencies (contacts osv.dev)");
         Out.Line("    devtools eol [--refresh]      end-of-life status of installed toolchains (--refresh contacts endoflife.date)");
         Out.Line("    devtools verify-toolchain <path> [--yes]   verify an unpacked installation");
         Out.Line("    devtools ignore <path>        hide a project from lists and plans");
