@@ -35,6 +35,7 @@ public static class Program
                 "update" => Commands.Update(args),
                 "outdated" => Commands.Outdated(args),
                 "prune" => Commands.Prune(args),
+                "pin" => Commands.Pin(args),
                 "migrate" => Commands.Migrate(args),
                 "disk" => Commands.Disk(args),
                 "export" => Commands.Export(args),

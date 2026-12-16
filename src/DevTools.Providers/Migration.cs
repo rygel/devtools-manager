@@ -34,6 +34,9 @@ public sealed class FileEdit
     public string Before { get; init; } = "";
     public string After { get; init; } = "";
 
+    /// <summary>True when the target file does not exist yet and this edit creates it.</summary>
+    public bool CreatesFile { get; init; }
+
     /// <summary>Human description, e.g. <c>volta.node 18.20.2 → 24</c>.</summary>
     public string Change { get; init; } = "";
 
@@ -756,6 +759,8 @@ public static class MigrationExecutor
             if (!full.StartsWith(root + Path.DirectorySeparatorChar, comparison))
                 return (false, "path escapes the project root");
 
+            if (edit.CreatesFile) return Create(edit, full);
+
             if (ArtifactCleanup.HasUnsafePath(full)) return (false, "path contains a symbolic link or is unavailable");
 
             var current = MigrationFile.Read(full, out var hadBom);
@@ -777,6 +782,38 @@ public static class MigrationExecutor
         {
             return (false, ex.GetType().Name + ": " + ex.Message);
         }
+    }
+
+    /// <summary>
+    /// Creates a new file without ever overwriting one that appeared after planning. The
+    /// project root must exist and contain no link or reparse point on the target path.
+    /// </summary>
+    private static (bool Ok, string Message) Create(FileEdit edit, string full)
+    {
+        if (edit.Before.Length != 0) return (false, "creation edit has before content");
+
+        var directory = Path.GetDirectoryName(full);
+        if (directory is null || !Directory.Exists(directory))
+            return (false, "target directory is unavailable");
+        if (ArtifactCleanup.HasUnsafePath(directory))
+            return (false, "path contains a symbolic link or is unavailable");
+        if (File.Exists(full) || Directory.Exists(full))
+            return (false, "file appeared since the plan was built");
+
+        try
+        {
+            using var stream = new FileStream(full, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            using var writer = new StreamWriter(stream, new UTF8Encoding(false));
+            writer.Write(edit.After);
+        }
+        catch (IOException) when (File.Exists(full) || Directory.Exists(full))
+        {
+            return (false, "file appeared since the plan was built");
+        }
+
+        if (ArtifactCleanup.HasUnsafePath(full))
+            return (false, "path contains a symbolic link or is unavailable");
+        return (true, "created");
     }
 
     private static string BackupName(FileEdit edit)

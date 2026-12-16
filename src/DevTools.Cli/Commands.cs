@@ -1586,6 +1586,279 @@ internal static class Commands
         }
     }
 
+    // ---------------------------------------------------------------- pin
+
+    private sealed record PinItemResult(string Path, bool Succeeded, bool Created, string Message);
+    private sealed record PinApplyResult(bool Succeeded, IReadOnlyList<PinItemResult> Items, string? Error, string? BackupDirectory);
+
+    public static int Pin(Args args)
+    {
+        var toolText = args.Value("tool");
+        if (string.IsNullOrWhiteSpace(toolText))
+            return Usage("devtools pin --tool <node|deno|python|jdk|ruby|dotnet|rust> --version <v> [PATH]");
+
+        if (!ToolKinds.TryParse(toolText, out var tool))
+        {
+            Out.Line(Out.RedText("unknown tool: ") + toolText);
+            Out.Line(Out.DimText("supported: " + PinPlanner.SupportedTools));
+            return 2;
+        }
+
+        var target = args.Value("version");
+        if (string.IsNullOrWhiteSpace(target))
+            return Usage("devtools pin --tool " + ToolKinds.Display(tool) + " --version <v> [PATH]");
+        if (args.Positional.Count > 1)
+            return Usage("devtools pin --tool <tool> --version <v> [PATH]");
+
+        if (!PinPlanner.Supports(tool))
+        {
+            Out.Line(Out.RedText("no native pin file is supported for ") + ToolKinds.Display(tool));
+            Out.Line(Out.DimText("supported: " + PinPlanner.SupportedTools));
+            return 2;
+        }
+
+        var store = Store();
+        var snapshot = store.Load();
+        if (snapshot is null) return RequireScan();
+
+        var requestedPath = args.Positional.Count == 0 ? null : args.Positional[0];
+        var project = FindPinProject(snapshot, requestedPath, out var lookupError);
+        if (project is null)
+        {
+            if (args.Json) JsonOut.Write(new { refused = true, error = lookupError });
+            else Out.Line(Out.RedText("pin refused: ") + lookupError);
+            return 2;
+        }
+
+        var plan = PinPlanner.Plan(project, tool, target);
+        if (plan.IsRefused)
+        {
+            if (args.Json)
+                JsonOut.Write(new { refused = true, error = plan.Error, tool = ToolKinds.Display(tool), target = plan.Target, project = plan.ProjectName, projectPath = plan.ProjectPath });
+            else
+                Out.Line(Out.RedText("pin refused: ") + plan.Error);
+            return 2;
+        }
+
+        if (args.Json && !args.Has("apply"))
+        {
+            JsonOut.Write(new
+            {
+                tool = ToolKinds.Display(tool),
+                target = plan.Target,
+                project = plan.ProjectName,
+                projectPath = plan.ProjectPath,
+                status = plan.Status.ToString().ToLowerInvariant(),
+                plan = plan.Fingerprint,
+                path = plan.FullPath,
+                relativePath = plan.RelativePath,
+                createsFile = plan.CreatesFile,
+                change = plan.Edit?.Change,
+                before = plan.Edit?.Before,
+                after = plan.Edit?.After
+            });
+            return 0;
+        }
+
+        if (args.Json && args.Has("apply"))
+        {
+            if (!args.Has("yes") || !string.Equals(args.Value("plan"), plan.Fingerprint, StringComparison.OrdinalIgnoreCase))
+                return Usage("Review the pin plan and provide --apply --yes --plan TOKEN.");
+            var applied = ApplyPin(store, tool, target, requestedPath, plan.Fingerprint);
+            JsonOut.Write(applied);
+            return applied.Succeeded ? 0 : 1;
+        }
+
+        Out.Line();
+        Out.Line("  " + Out.BoldText($"pin {ToolKinds.Display(tool)} → {plan.Target}") + Out.DimText("  " + plan.ProjectName));
+
+        if (plan.IsUnchanged)
+        {
+            Out.Line("  " + plan.RelativePath + " is already pinned to " + plan.Target + ".");
+            Out.Line("  " + Out.DimText("dry run — nothing was written."));
+            Out.Line();
+            return 0;
+        }
+
+        var edit = plan.Edit!;
+        Out.Line("  " + (plan.CreatesFile ? "create " : "update ") + edit.FullPath);
+        Out.Line("  plan " + plan.Fingerprint);
+        Out.Line();
+
+        if (plan.CreatesFile)
+        {
+            foreach (var line in DisplayLines(edit.After))
+                Out.Line("    " + Out.GreenText("+ " + line));
+        }
+        else
+        {
+            WriteDiff(edit);
+            Out.Line("  resulting content:");
+            foreach (var line in DisplayLines(edit.After))
+                Out.Line("    " + line);
+        }
+
+        Out.Line();
+        if (!args.Has("apply"))
+        {
+            Out.Line(Out.DimText("  dry run — nothing was written."));
+            var pathArg = requestedPath is null ? "" : " " + requestedPath;
+            Out.Line(Out.DimText("  apply it:       ") + $"devtools pin --tool {ToolKinds.Display(tool)} --version {plan.Target}{pathArg} --apply --yes --plan {plan.Fingerprint}");
+            Out.Line();
+            return 0;
+        }
+
+        if (!args.Has("yes"))
+        {
+            Out.Line(Out.RedText("Refusing to write pin files without --yes."));
+            Out.Line(Out.DimText("Review the plan first, then repeat with --apply --yes --plan TOKEN."));
+            return 2;
+        }
+
+        if (!string.Equals(args.Value("plan"), plan.Fingerprint, StringComparison.OrdinalIgnoreCase))
+            return Usage("The pin plan is missing or has changed. Review it again and provide --plan TOKEN.");
+
+        var result = ApplyPin(store, tool, target, requestedPath, plan.Fingerprint);
+        foreach (var item in result.Items)
+            Out.Line("  " + (item.Succeeded ? Out.GreenText("✎ ") : Out.RedText("✘ ")) + item.Path + "  " + item.Message);
+        if (result.Error is not null) Out.Line(Out.RedText(result.Error));
+        if (result.BackupDirectory is not null)
+            Out.Line(Out.DimText("  backups: " + result.BackupDirectory + "; rescan to refresh the index"));
+        else if (result.Succeeded)
+            Out.Line(Out.DimText("  rescan to refresh the index"));
+        return result.Succeeded ? 0 : 1;
+    }
+
+    private static PinApplyResult ApplyPin(SqliteStore store, ToolKind tool, string target, string? requestedPath, string fingerprint)
+    {
+        using var operationLock = store.TryAcquireScanLock();
+        if (operationLock is null) return new(false, [], "Another operation is using this index.", null);
+
+        var snapshot = store.Load();
+        if (snapshot is null) return new(false, [], "The index is unavailable.", null);
+
+        var project = FindPinProject(snapshot, requestedPath, out var lookupError);
+        if (project is null) return new(false, [], lookupError, null);
+
+        var plan = PinPlanner.Plan(project, tool, target);
+        if (plan.IsRefused) return new(false, [], plan.Error, null);
+        if (!string.Equals(plan.Fingerprint, fingerprint, StringComparison.OrdinalIgnoreCase))
+            return new(false, [], "The pin plan changed. Review it again.", null);
+        if (plan.IsUnchanged || plan.Edit is null)
+            return new(true, [], null, null);
+
+        var edit = plan.Edit;
+        var planId = Guid.NewGuid().ToString("N");
+        var backupRoot = Path.Combine(store.Root, "backups");
+        var detail = edit.CreatesFile ? edit.Change : $"{edit.RelativePath}: {edit.Change}";
+
+        if (!store.AppendAudit(new AuditEntry { PlanId = planId, Action = "pin", Target = edit.FullPath, Detail = detail, Outcome = "started" }))
+            return new(false, [], "Audit log unavailable; no files were changed.", null);
+
+        var (ok, message) = MigrationExecutor.Apply(edit, backupRoot, planId);
+        if (!ok)
+        {
+            store.AppendAudit(new AuditEntry { PlanId = planId, Action = "pin", Target = edit.FullPath, Detail = detail, Outcome = "failed: " + message, Reversible = true });
+            return new(false, [new(edit.FullPath, false, edit.CreatesFile, message)], "Pin stopped after a failed edit.", null);
+        }
+
+        var outcome = edit.CreatesFile ? "created" : "ok";
+        if (!store.AppendAudit(new AuditEntry { PlanId = planId, Action = "pin", Target = edit.FullPath, Detail = detail, Outcome = outcome, Reversible = true }))
+            return new(false, [new(edit.FullPath, true, edit.CreatesFile, message)], "The pin was written, but its result could not be recorded.", edit.CreatesFile ? null : Path.Combine(backupRoot, planId));
+
+        return new(true, [new(edit.FullPath, true, edit.CreatesFile, message)], null, edit.CreatesFile ? null : Path.Combine(backupRoot, planId));
+    }
+
+    private static ProjectRecord? FindPinProject(IndexSnapshot snapshot, string? requestedPath, out string error)
+    {
+        error = "";
+        string targetPath;
+        try
+        {
+            targetPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(
+                requestedPath is null ? Environment.CurrentDirectory : PlatformPaths.Expand(requestedPath)));
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            error = "The path is invalid.";
+            return null;
+        }
+
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        ProjectRecord? project = null;
+
+        foreach (var candidate in snapshot.Projects)
+        {
+            if (string.IsNullOrWhiteSpace(candidate.Path)) continue;
+
+            string candidatePath;
+            try { candidatePath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(candidate.Path)); }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { continue; }
+
+            var candidateReal = candidatePath;
+            if (!string.IsNullOrWhiteSpace(candidate.RealPath))
+            {
+                try { candidateReal = Path.TrimEndingDirectorySeparator(Path.GetFullPath(candidate.RealPath)); }
+                catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { /* fall back to indexed path */ }
+            }
+
+            if (!string.Equals(targetPath, candidatePath, comparison) && !string.Equals(targetPath, candidateReal, comparison)) continue;
+            project = candidate;
+            break;
+        }
+
+        if (project is null && requestedPath is null) project = FindEnclosingProject(snapshot, targetPath, comparison);
+
+        if (project is null)
+        {
+            error = $"No indexed project at {targetPath}. Run `devtools scan` or check the path.";
+            return null;
+        }
+
+        if (project.Stale)
+        {
+            error = $"The indexed project at {project.Path} is stale; rescan before pinning.";
+            return null;
+        }
+
+        if (project.State != ProjectState.Active)
+        {
+            error = $"The project at {project.Path} is ignored; unignore it before pinning.";
+            return null;
+        }
+
+        return project;
+    }
+
+    private static ProjectRecord? FindEnclosingProject(IndexSnapshot snapshot, string targetPath, StringComparison comparison)
+    {
+        ProjectRecord? best = null;
+        var bestLength = -1;
+
+        foreach (var candidate in snapshot.Projects)
+        {
+            if (string.IsNullOrWhiteSpace(candidate.Path)) continue;
+
+            string path;
+            try { path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(candidate.Path)); }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { continue; }
+
+            var prefix = path.EndsWith(Path.DirectorySeparatorChar) ? path : path + Path.DirectorySeparatorChar;
+            if (!targetPath.StartsWith(prefix, comparison) || path.Length <= bestLength) continue;
+            best = candidate;
+            bestLength = path.Length;
+        }
+
+        return best;
+    }
+
+    private static string[] DisplayLines(string content)
+    {
+        var normalized = content.Replace("\r\n", "\n");
+        if (normalized.EndsWith('\n')) normalized = normalized[..^1];
+        return normalized.Split('\n');
+    }
+
     // ---------------------------------------------------------------- migrate
 
     public static int Migrate(Args args)
@@ -1993,6 +2266,9 @@ internal static class Commands
         Out.Line("    devtools prune              plan artifact cleanup (dry run)");
         Out.Line("      --project PATH --artifact NAME --older-than DAYS --measure");
         Out.Line("      --apply --yes --plan TOKEN  move the reviewed targets to trash");
+        Out.Line("    devtools pin --tool <tool> --version <v> [PATH]   create or update one project's native pin file (dry run)");
+        Out.Line("      --apply --yes --plan TOKEN  write the reviewed pin file");
+        Out.Line("      supported: node · deno · python · jdk · ruby · dotnet · rust");
         Out.Line("    devtools migrate <tool>       rewrite version pins across projects");
         Out.Line("      --to 24 [--from 18] [--diff] [--apply --yes]");
         Out.Line("      --include-ranges            also rewrite engines/requires ranges");
