@@ -21,7 +21,7 @@ public enum EolState
     Ended
 }
 
-public sealed record EolAssessment(EolState State, string? Cycle, DateOnly? EndDate)
+public sealed record EolAssessment(EolState State, string? Cycle, DateOnly? EndDate, string? ReleaseNotesUrl = null)
 {
     public static EolAssessment None { get; } = new(EolState.Unknown, null, null);
 
@@ -32,6 +32,10 @@ public sealed record EolAssessment(EolState State, string? Cycle, DateOnly? EndD
         EolState.Supported => EndDate is null ? "supported" : "supported until " + Iso(EndDate.Value),
         _ => "no end-of-life data"
     };
+
+    /// <summary>Description plus the curated release-notes link when the tool has one.</summary>
+    public string DescribeWithReleaseNotes() =>
+        ReleaseNotesUrl is null ? Describe() : Describe() + "  ·  " + ReleaseNotesUrl;
 
     private static string Iso(DateOnly date) => date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
 }
@@ -63,6 +67,37 @@ public static class EndOfLifeProducts
     };
 
     public static string? For(ToolKind tool) => Products.GetValueOrDefault(tool);
+}
+
+/// <summary>
+/// Official release notes or changelogs, curated per tool rather than built from a version string.
+/// Only stable first-party pages are listed. Vendors that differ by install (JDK) and products whose
+/// release notes live in different places per major line (Yarn 1 vs 2+) are left out instead of guessed.
+/// </summary>
+public static class ReleaseNotes
+{
+    private static readonly Dictionary<ToolKind, string> Links = new()
+    {
+        [ToolKind.Node] = "https://github.com/nodejs/node/tree/main/doc/changelogs",
+        [ToolKind.Python] = "https://docs.python.org/3/whatsnew/",
+        [ToolKind.DotNetSdk] = "https://github.com/dotnet/core/tree/main/release-notes",
+        [ToolKind.Go] = "https://go.dev/doc/devel/release",
+        [ToolKind.Rustc] = "https://doc.rust-lang.org/stable/releases.html",
+        [ToolKind.Ruby] = "https://www.ruby-lang.org/en/news/",
+        [ToolKind.Php] = "https://www.php.net/releases/",
+        [ToolKind.Deno] = "https://github.com/denoland/deno/releases",
+        [ToolKind.Bun] = "https://github.com/oven-sh/bun/releases",
+        [ToolKind.Kotlin] = "https://kotlinlang.org/docs/releases.html",
+        [ToolKind.Scala] = "https://github.com/scala/scala/releases",
+        [ToolKind.Elixir] = "https://github.com/elixir-lang/elixir/releases",
+        [ToolKind.Terraform] = "https://github.com/hashicorp/terraform/releases",
+        [ToolKind.Julia] = "https://docs.julialang.org/en/v1/NEWS/",
+        [ToolKind.Gradle] = "https://docs.gradle.org/current/release-notes.html",
+        [ToolKind.Pnpm] = "https://github.com/pnpm/pnpm/releases",
+        [ToolKind.Bazel] = "https://github.com/bazelbuild/bazel/releases"
+    };
+
+    public static string? For(ToolKind tool) => Links.GetValueOrDefault(tool);
 }
 
 public static class EndOfLifeParser
@@ -129,10 +164,11 @@ public static class EndOfLifeAssessor
         var match = FindCycle(cycles, tool, version);
         if (match is null) return EolAssessment.None;
 
-        if (match.Ended) return new EolAssessment(EolState.Ended, match.Cycle, match.EndDate);
-        if (match.EndDate is not { } end) return new EolAssessment(EolState.Supported, match.Cycle, null);
-        if (end <= today) return new EolAssessment(EolState.Ended, match.Cycle, end);
-        return new EolAssessment(end.DayNumber - today.DayNumber <= SoonDays ? EolState.EndingSoon : EolState.Supported, match.Cycle, end);
+        var releaseNotes = ReleaseNotes.For(tool);
+        if (match.Ended) return new EolAssessment(EolState.Ended, match.Cycle, match.EndDate, releaseNotes);
+        if (match.EndDate is not { } end) return new EolAssessment(EolState.Supported, match.Cycle, null, releaseNotes);
+        if (end <= today) return new EolAssessment(EolState.Ended, match.Cycle, end, releaseNotes);
+        return new EolAssessment(end.DayNumber - today.DayNumber <= SoonDays ? EolState.EndingSoon : EolState.Supported, match.Cycle, end, releaseNotes);
     }
 
     /// <summary>The release line a version belongs to, or null when none matches. Never guessed.</summary>

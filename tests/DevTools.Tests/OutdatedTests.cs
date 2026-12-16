@@ -163,4 +163,74 @@ public sealed class OutdatedTests
         var step = Assert.Single(UpdatePlanner.Build([Installed(ToolKind.Ghc, "9.6.6", "system")], null, name => name == "ghcup").Steps);
         Assert.True(step.Manual);
     }
+
+    [Theory]
+    [InlineData(ToolKind.Node, "https://github.com/nodejs/node/tree/main/doc/changelogs")]
+    [InlineData(ToolKind.Python, "https://docs.python.org/3/whatsnew/")]
+    [InlineData(ToolKind.Go, "https://go.dev/doc/devel/release")]
+    [InlineData(ToolKind.Rustc, "https://doc.rust-lang.org/stable/releases.html")]
+    [InlineData(ToolKind.Bun, "https://github.com/oven-sh/bun/releases")]
+    [InlineData(ToolKind.Gradle, "https://docs.gradle.org/current/release-notes.html")]
+    [InlineData(ToolKind.Bazel, "https://github.com/bazelbuild/bazel/releases")]
+    public void CuratedReleaseNotesLinksAreFirstPartyPages(ToolKind tool, string expected) =>
+        Assert.Equal(expected, ReleaseNotes.For(tool));
+
+    [Fact]
+    public void EveryCuratedReleaseNotesLinkIsAnAbsoluteHttpsUrl()
+    {
+        foreach (var tool in Enum.GetValues<ToolKind>())
+        {
+            if (ReleaseNotes.For(tool) is not { } url) continue;
+            Assert.True(Uri.TryCreate(url, UriKind.Absolute, out var uri), url);
+            Assert.Equal(Uri.UriSchemeHttps, uri!.Scheme);
+            Assert.False(string.IsNullOrWhiteSpace(uri.Host));
+        }
+    }
+
+    [Fact]
+    public void OutdatedAndCurrentAssessmentsCarryTheCuratedLinkNotAVersionUrl()
+    {
+        var outdated = FreshnessAssessor.Assess(Node, ToolKind.Node, "20.11.0");
+        var current = FreshnessAssessor.Assess(Node, ToolKind.Node, "26.13.0");
+        var expected = ReleaseNotes.For(ToolKind.Node);
+
+        Assert.Equal(FreshnessState.Outdated, outdated.State);
+        Assert.Equal(expected, outdated.ReleaseNotesUrl);
+        Assert.Equal(expected, current.ReleaseNotesUrl);
+        Assert.Equal("20.11.0 → 20.19.4  ·  newest line 26.13.0  ·  " + expected, outdated.DescribeWithReleaseNotes());
+    }
+
+    [Fact]
+    public void ToolsWithoutASingleVerifiedLinkOmitItCleanly()
+    {
+        // Yarn 1 and Yarn 2+ publish release notes in different repositories, so no single link is guessed.
+        var yarn = FreshnessAssessor.Assess([new("1", null, false, "1.22.22")], ToolKind.Yarn, "1.22.21");
+        Assert.Equal(FreshnessState.Outdated, yarn.State);
+        Assert.Null(yarn.ReleaseNotesUrl);
+        Assert.Equal(yarn.Describe(), yarn.DescribeWithReleaseNotes());
+
+        var unknown = FreshnessAssessor.Assess(Node, ToolKind.Node, "19.0.0");
+        Assert.Null(unknown.ReleaseNotesUrl);
+        Assert.Equal(unknown.Describe(), unknown.DescribeWithReleaseNotes());
+    }
+
+    [Theory]
+    [InlineData(ToolKind.Jdk)]
+    [InlineData(ToolKind.Yarn)]
+    [InlineData(ToolKind.Maven)]
+    [InlineData(ToolKind.Npm)]
+    public void UnmappedToolsHaveNoReleaseNotesLink(ToolKind tool)
+    {
+        Assert.Null(ReleaseNotes.For(tool));
+        Assert.Null(FreshnessAssessor.Assess(Node, tool, "20.11.0").ReleaseNotesUrl);
+    }
+
+    [Fact]
+    public void DotNetSdkIsNotComparedButStillHasItsVerifiedReleaseNotesLink()
+    {
+        Assert.Equal("https://github.com/dotnet/core/tree/main/release-notes", ReleaseNotes.For(ToolKind.DotNetSdk));
+        var assessment = FreshnessAssessor.Assess(Node, ToolKind.DotNetSdk, "20.11.0");
+        Assert.Equal(FreshnessState.Unknown, assessment.State);
+        Assert.Null(assessment.ReleaseNotesUrl);
+    }
 }

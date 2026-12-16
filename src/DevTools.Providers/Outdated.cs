@@ -16,7 +16,7 @@ public enum FreshnessState
 /// <paramref name="LatestInLine"/> is the newest release of the installed line (a patch update);
 /// <paramref name="NewestLine"/> is the newest release of any line, set only when it is newer than that.
 /// </summary>
-public sealed record Freshness(FreshnessState State, string Installed, string? Line, string? LatestInLine, string? NewestLine)
+public sealed record Freshness(FreshnessState State, string Installed, string? Line, string? LatestInLine, string? NewestLine, string? ReleaseNotesUrl = null)
 {
     public static Freshness None(string installed) => new(FreshnessState.Unknown, installed, null, null, null);
 
@@ -26,6 +26,10 @@ public sealed record Freshness(FreshnessState State, string Installed, string? L
         FreshnessState.UpToDate => "latest in the " + Line + " line" + (NewestLine is null ? "" : $"  ·  newest line {NewestLine}"),
         _ => "no release data"
     };
+
+    /// <summary>Description plus the curated release-notes link when the tool has one.</summary>
+    public string DescribeWithReleaseNotes() =>
+        ReleaseNotesUrl is null ? Describe() : Describe() + "  ·  " + ReleaseNotesUrl;
 }
 
 /// <summary>Compares an installed version with the newest release data already cached by <see cref="EndOfLifeService"/>.</summary>
@@ -56,9 +60,10 @@ public static class FreshnessAssessor
             .FirstOrDefault();
         var newestLine = newest.Version is not null && newest.Version > latest ? newest.Cycle.Latest : null;
 
+        var releaseNotes = ReleaseNotes.For(tool);
         return latest > installed
-            ? new Freshness(FreshnessState.Outdated, version, line.Cycle, line.Latest, newestLine)
-            : new Freshness(FreshnessState.UpToDate, version, line.Cycle, line.Latest, newestLine);
+            ? new Freshness(FreshnessState.Outdated, version, line.Cycle, line.Latest, newestLine, releaseNotes)
+            : new Freshness(FreshnessState.UpToDate, version, line.Cycle, line.Latest, newestLine, releaseNotes);
     }
 
     public static Freshness Assess(IReadOnlyDictionary<ToolKind, IReadOnlyList<EolCycle>> data, Toolchain toolchain) =>

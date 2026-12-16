@@ -343,7 +343,7 @@ public sealed partial class MainWindow
             stack.Children.Add(Ui.Text("Release line " + eol.Cycle + ": " + eol.Describe(), 12,
                 eol.State == EolState.Ended ? Palette.Bad : eol.State == EolState.EndingSoon ? Palette.Warn : Palette.TextDim));
         if (_checkEol && !row.IsWsl && FreshnessAssessor.Assess(_eolData, tool) is { State: not FreshnessState.Unknown } fresh)
-            stack.Children.Add(Ui.Text("Release data: " + fresh.Describe(), 12,
+            stack.Children.Add(Ui.Text("Release data: " + fresh.DescribeWithReleaseNotes(), 12,
                 fresh.State == FreshnessState.Outdated ? Palette.Accent : Palette.TextDim));
         if (tool.HealthDetail is not null) stack.Children.Add(Ui.Text(tool.HealthDetail, 12, Palette.Warn));
         var unverified =tool.Health == ToolchainHealth.Unverified && !tool.Stale;

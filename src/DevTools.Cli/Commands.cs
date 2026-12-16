@@ -807,7 +807,8 @@ internal static class Commands
                 row.Toolchain.Path,
                 state = row.Result.State.ToString().ToLowerInvariant(),
                 cycle = row.Result.Cycle,
-                endDate = row.Result.EndDate?.ToString("yyyy-MM-dd")
+                endDate = row.Result.EndDate?.ToString("yyyy-MM-dd"),
+                releaseNotesUrl = row.Result.ReleaseNotesUrl
             }));
             return 0;
         }
@@ -822,7 +823,7 @@ internal static class Commands
                 EolState.Supported => Out.GreenText("supported"),
                 _ => Out.DimText("unknown")
             };
-            table.Add(ToolKinds.Display(toolchain.Tool).PadRight(8), toolchain.Version.PadRight(14), state, Out.DimText(result.Describe()));
+            table.Add(ToolKinds.Display(toolchain.Tool).PadRight(8), toolchain.Version.PadRight(14), state, Out.DimText(result.DescribeWithReleaseNotes()));
         }
 
         table.Write();
@@ -858,7 +859,13 @@ internal static class Commands
 
         if (args.Json)
         {
-            JsonOut.Write(entries.Select(entry => new { version = entry.Version, status = entry.Status, latestPatch = entry.LatestPatch }));
+            JsonOut.Write(entries.Select(entry => new
+            {
+                version = entry.Version,
+                status = entry.Status,
+                latestPatch = entry.LatestPatch,
+                releaseNotesUrl = ReleaseNotes.For(ToolKind.DotNetSdk)
+            }));
             return 0;
         }
 
@@ -875,6 +882,7 @@ internal static class Commands
         var patches = entries.Count(entry => entry.PatchAvailable);
         Out.Line();
         Out.Line(Out.DimText($"{patches} of {entries.Count} SDK{(entries.Count == 1 ? "" : "s")} have a newer patch  ·  from `dotnet sdk check`"));
+        if (ReleaseNotes.For(ToolKind.DotNetSdk) is { } sdkNotes) Out.Line(Out.DimText("  release notes  " + sdkNotes));
         return 0;
     }
 
@@ -892,14 +900,19 @@ internal static class Commands
 
         if (args.Json)
         {
-            JsonOut.Write(rows.Select(row => new
+            JsonOut.Write(rows.Select(row =>
             {
-                project = row.Project.DisplayName,
-                path = row.Project.Path,
-                tool = ToolKinds.Display(row.Toolchain.Tool),
-                row.Toolchain.Version,
-                freshness = FreshnessAssessor.Assess(data, row.Toolchain).Describe(),
-                endOfLife = EndOfLifeAssessor.Assess(data, row.Toolchain, today).Describe()
+                var freshness = FreshnessAssessor.Assess(data, row.Toolchain);
+                return new
+                {
+                    project = row.Project.DisplayName,
+                    path = row.Project.Path,
+                    tool = ToolKinds.Display(row.Toolchain.Tool),
+                    row.Toolchain.Version,
+                    freshness = freshness.Describe(),
+                    endOfLife = EndOfLifeAssessor.Assess(data, row.Toolchain, today).Describe(),
+                    releaseNotesUrl = freshness.ReleaseNotesUrl
+                };
             }));
             return 0;
         }
@@ -915,8 +928,8 @@ internal static class Commands
         {
             var freshness = FreshnessAssessor.Assess(data, toolchain);
             var eol = EndOfLifeAssessor.Assess(data, toolchain, today);
-            var detail = string.Join("; ", new[] { freshness.State == FreshnessState.Outdated ? freshness.Describe() : null,
-                eol.State == EolState.Ended ? eol.Describe() : null }.OfType<string>());
+            var detail = string.Join("; ", new[] { freshness.State == FreshnessState.Outdated ? freshness.DescribeWithReleaseNotes() : null,
+                eol.State == EolState.Ended ? eol.DescribeWithReleaseNotes() : null }.OfType<string>());
             table.Add(project.DisplayName.PadRight(20), ToolKinds.Display(toolchain.Tool).PadRight(8), toolchain.Version.PadRight(14), Out.DimText(detail));
         }
 
@@ -971,7 +984,8 @@ internal static class Commands
                 state = row.Result.State.ToString().ToLowerInvariant(),
                 line = row.Result.Line,
                 latestInLine = row.Result.LatestInLine,
-                newestLine = row.Result.NewestLine
+                newestLine = row.Result.NewestLine,
+                releaseNotesUrl = row.Result.ReleaseNotesUrl
             }));
             return 0;
         }
@@ -985,7 +999,7 @@ internal static class Commands
                 FreshnessState.UpToDate => Out.GreenText("current"),
                 _ => Out.DimText("unknown")
             };
-            table.Add(ToolKinds.Display(toolchain.Tool).PadRight(8), toolchain.Version.PadRight(14), state, Out.DimText(result.Describe()));
+            table.Add(ToolKinds.Display(toolchain.Tool).PadRight(8), toolchain.Version.PadRight(14), state, Out.DimText(result.DescribeWithReleaseNotes()));
         }
 
         table.Write();
