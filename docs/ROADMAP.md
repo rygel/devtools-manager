@@ -85,7 +85,7 @@ No batch is considered done from a sub-agent summary alone.
 | #18 | Expand lockfile vulnerability audit coverage | Queued |
 | #19 | Dockerfile and devcontainer drift comparison | Done in `b315bc9` |
 | #20 | Erlang inventory and requirements | Done in `7bfdf80` |
-| #21 | Winget ownership detection and Python.org update route | In implementation |
+| #21 | Winget ownership detection and Python.org update route | Done in `ad8db5b` |
 | #22 | Changelog/release-note links for outdated toolchains | Done in `ba9fa47` |
 | #25 | Declarative provider plugin extensibility | Queued |
 
