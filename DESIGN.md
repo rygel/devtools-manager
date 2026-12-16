@@ -1561,11 +1561,11 @@ These came out of scanning a 141k-directory tree and are now covered by tests:
 
 - MFT/USN fast path (§6.5) and journal replay.
 - Filesystem watchers; rescans are explicit (`devtools scan`).
-- Trash-backed deletion is available on Windows and, when `gio trash` is installed, Linux. macOS cleanup is unavailable.
+- Trash-backed deletion is available on Windows, on Linux when `gio trash` is installed, and on macOS via `~/.Trash`.
 - Providers as TOML plugins (§8.2, §18B); they are compiled in.
 - Duplicate-clone detection, staleness scoring, and `devtools sync` from a committed lockfile.
 - WSL indexes can be loaded separately into the Windows desktop when the WSL CLI is installed and has already scanned; an explicit action can rescan configured WSL roots. Automatic WSL deployment is not implemented.
 - Unpacked Java, Node, Maven, and Gradle installations can be discovered in common named directories or other `bin` directories and verified explicitly. Other tool families and layouts are not exhaustively covered. Windows batch paths containing shell metacharacters are refused.
 - Gradle version catalog support is limited to selected Kotlin plugin aliases with simple version values. Other catalog references remain unresolved.
-- macOS trash, some desktop management flows, and comprehensive desktop accessibility and performance validation remain open.
+- Some desktop management flows, and comprehensive desktop accessibility and performance validation remain open.
 
