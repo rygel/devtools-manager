@@ -1566,6 +1566,6 @@ These came out of scanning a 141k-directory tree and are now covered by tests:
 - Duplicate-clone detection, staleness scoring, and `devtools sync` from a committed lockfile.
 - WSL indexes can be loaded separately into the Windows desktop when the WSL CLI is installed and has already scanned; an explicit action can rescan configured WSL roots. Automatic WSL deployment is not implemented.
 - Unpacked Java, Node, Maven, and Gradle installations can be discovered in common named directories or other `bin` directories and verified explicitly. Other tool families and layouts are not exhaustively covered. Windows batch paths containing shell metacharacters are refused.
-- Gradle version catalog support is limited to selected Kotlin plugin aliases with simple version values. Other catalog references remain unresolved.
+- Gradle version catalogs resolve `[versions]`, `[plugins]`, `[libraries]` and `[bundles]` for the default and settings-declared catalogs; computed references and rich versions without `require` remain unresolved diagnostics.
 - Some desktop management flows, and comprehensive desktop accessibility and performance validation remain open.
 

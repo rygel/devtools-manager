@@ -173,7 +173,7 @@ threshold the directory is stored as **suppressed** with the reason, never silen
 | `build.sbt` → `scalaVersion :=` | scala | exact |
 | `//> using scala` in `*.scala` | scala | exact (scala-cli) |
 | `build.gradle(.kts)` → `kotlin("jvm") version` / `id("…kotlin.jvm") version` / `kotlin_version` | kotlin | exact (partial DSL read) |
-| applied Kotlin plugin alias in `gradle/libs.versions.toml` | kotlin | literal or `[versions]` reference; partial catalog support |
+| applied plugin/library aliases in `gradle/libs.versions.toml` and settings-declared custom catalogs | kotlin, scala, jdk | literal versions, `version.ref`, rich versions via `require`, and bundles; computed references are diagnosed, not guessed |
 | `pom.xml` → `<kotlin.version>` | kotlin | exact |
 | `build.gradle(.kts)` → `org.scala-lang:scala3-library` | scala | exact (partial DSL read) |
 | `.zigversion` | zig | exact |

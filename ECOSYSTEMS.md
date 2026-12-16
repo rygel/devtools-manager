@@ -95,9 +95,10 @@ Read (partial, regex-level, with provenance pointing at the line):
 | `jvmToolchain(17)` | jdk 17 |
 | `sourceCompatibility = "1.8"` | jdk 8 |
 | `distributionUrl=…gradle-8.5-bin.zip` | gradle 8.5 |
-| Applied Kotlin plugin alias in `gradle/libs.versions.toml` | literal version or a `[versions]` reference |
+| Applied plugin/library aliases in `gradle/libs.versions.toml` (and settings-declared custom catalogs) | literal versions, `version.ref`, rich versions via `require`, bundles |
+| `JavaLanguageVersion.of(libs.versions.java)` / `jvmToolchain(libs.versions.java)` | jdk from the catalog version |
 
-**Not** read: arbitrary catalog syntax or libraries, custom catalog names, variables that resolve at configuration time, `buildSrc` conventions, and anything requiring the daemon. Only applied Kotlin plugin aliases with single-line inline entries and literal or simple `version.ref` values are read. If the version is computed, we do not guess.
+**Not** read: variables that resolve at configuration time, `buildSrc` conventions, and anything requiring the daemon. Catalog entries are read from the default catalog, additional `.toml` files under `gradle/`, and simple literal catalog paths declared in settings. Rich versions resolve only through `require`; computed or missing references produce diagnostics instead of guesses.
 
 ### C and C++
 
@@ -178,8 +179,7 @@ keyword list never counts, and versions are reported exactly as written (`^18.2.
 | **rust** | `Cargo.toml` | Axum, Actix Web, Rocket, Tauri |
 | **elixir** | `mix.exs` | Phoenix |
 
-Not detected: frameworks declared only through Gradle version catalogs (`libs.versions.toml`),
-frameworks pulled in only transitively, and anything not in the table. Adding one means a row in
+Not detected: frameworks pulled in only transitively, and anything not in the table. Adding one means a row in
 `FrameworkCatalog` and a mapping in `FrameworkDetector`; the tests in `FrameworkDetectorTests`
 show the manifest shapes.
 
@@ -214,8 +214,6 @@ Ranked by (size of audience × cleanliness of the declaration), not novelty:
 3. **Flutter** — `.fvmrc` pins the Flutter SDK directly; the Dart SDK inside `pubspec.yaml` is
    already read.
 4. **Elm** — `elm.json` has a single `elm-version` field; small but a clean declaration.
-5. **Gradle version catalogs** — extend the limited Kotlin plugin support to library aliases,
-   `libs.versions.*` references, richer versions, and custom catalog names.
 
 What I would still not add: a C/C++ *compiler* requirement (no portable convention), and
 anything whose version only exists after running a build script.

@@ -81,7 +81,7 @@ No batch is considered done from a sub-agent summary alone.
 
 | Issue | Gap | Status |
 |---|---|---|
-| #17 | Full Gradle version-catalog resolution | In implementation |
+| #17 | Full Gradle version-catalog resolution | Done in `0c7c290` |
 | #18 | Expand lockfile vulnerability audit coverage | Done in `7c8d6f0` |
 | #19 | Dockerfile and devcontainer drift comparison | Done in `b315bc9` |
 | #20 | Erlang inventory and requirements | Done in `7bfdf80` |
