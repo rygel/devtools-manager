@@ -41,7 +41,7 @@ No batch is considered done from a sub-agent summary alone.
 |---|---|---|
 | #2 | Advisory-only launcher requirements reported as missing toolchains | Done in `9dc3f07` |
 | #3 | Stable project identity across folder moves | Done in `27a41fd` |
-| #4 | Incremental rescans with marker metadata cache | In implementation |
+| #4 | Incremental rescans with marker metadata cache | Done in `42df5f7` |
 | #5 | Filesystem watching / journal replay | Queued after #4 |
 | #6 | Labelled corpus and benchmark gates | Queued; benchmark design can start after #4 |
 
