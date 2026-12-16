@@ -75,7 +75,7 @@ No batch is considered done from a sub-agent summary alone.
 
 | Issue | Gap | Status |
 |---|---|---|
-| #16 | Dashboard, activity/audit view, disk treemap/toolchain-cache modes, tags/notes/overrides, multi-select bulk actions, global-default toggle | Dashboard/Activity slice done in `0da0705`; treemap, tags/notes, bulk actions and global-default toggle remain |
+| #16 | Dashboard, activity/audit view, disk treemap/toolchain-cache modes, tags/notes/overrides, multi-select bulk actions, global-default toggle | Dashboard/Activity slice done in `0da0705`; tags/notes/overrides and global-default actions done in `e6f1c9f`; disk treemap/toolchain-cache modes and multi-select bulk actions remain |
 
 ### Ecosystem depth
 
