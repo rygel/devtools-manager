@@ -53,7 +53,7 @@ No batch is considered done from a sub-agent summary alone.
 | #8 | Linux/macOS runtime, desktop accessibility and large-list performance validation | Queued after #7 |
 | #9 | Refresh Avalonia, SQLite and test-stack dependencies to compatible current versions | Queued after the first batch |
 | #23 | macOS trash-backed cleanup | Queued |
-| #24 | Remove or reintegrate orphan `DevTools.Server` | In implementation |
+| #24 | Remove or reintegrate orphan `DevTools.Server` | Done in `def42f9` |
 
 ### Support accuracy and documentation
 
