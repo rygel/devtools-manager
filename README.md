@@ -391,6 +391,7 @@ Safety properties, all enforced in code rather than convention:
 | Command | Purpose |
 |---|---|
 | `devtools scan [roots…]` | build/refresh the index |
+| `devtools watch [roots…]` | foreground watcher: debounce marker changes and rescan (Ctrl+C stops) |
 | `devtools list` | projects with toolchain status |
 | `devtools show <path\|name>` | requirement-by-requirement detail |
 | `devtools doctor [path]` | machine (or one project) health |
@@ -508,7 +509,7 @@ Being explicit, because "it didn't do X" should be a documented answer rather th
 - **`migrate` only rewrites declarations that already exist.** It never creates a `.nvmrc` or
   `global.json`, and it does not touch `pom.xml`, `go.mod`, `Cargo.toml`, `Dockerfile`, or CI
   workflow YAML.
-- **No file watchers.** Rescans are explicit (`devtools scan`); there is no background daemon.
+- **Watching is foreground-only.** `devtools watch` debounces marker changes and rescans; there is no background daemon or journal replay.
 - **Incomplete scans retain stale records.** Projects under unavailable roots or unreadable directories remain in the index and are marked stale until a successful rescan. Stale projects are excluded from install and prune plans.
 - **Manually unpacked installations:** scanned roots are checked for conventionally named `jdk-*`, `node-v*`, `apache-maven-*`, and `gradle-*` directories and for Java, Maven, Gradle, or Node executables in other `bin` directories. Arbitrarily named candidates have an unknown version. These entries remain unverified and cannot satisfy requirements until an explicit `verify-toolchain PATH --yes` probe. Windows batch launcher paths containing shell metacharacters are refused.
 - **No MFT/USN fast path.** The portable walk is the only mode (9 s for 141k directories, warm).

@@ -1560,7 +1560,7 @@ These came out of scanning a 141k-directory tree and are now covered by tests:
 ### 19.3 Not implemented from the design
 
 - MFT/USN fast path (§6.5) and journal replay.
-- Filesystem watchers; rescans are explicit (`devtools scan`).
+- Foreground filesystem watching via `devtools watch` (debounced marker changes trigger a rescan against the previous snapshot; watcher errors fall back to a full rescan). No background daemon, journal replay, or targeted single-project reparse yet.
 - Trash-backed deletion is available on Windows, on Linux when `gio trash` is installed, and on macOS via `~/.Trash`.
 - Providers as TOML plugins (§8.2, §18B); they are compiled in.
 - Duplicate-clone detection, staleness scoring, and `devtools sync` from a committed lockfile.
