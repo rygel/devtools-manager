@@ -268,6 +268,13 @@ public sealed class ProjectScanner
                 record.FirstSeenAt = prior.FirstSeenAt;
                 if (prior.State == ProjectState.Ignored) record.State = ProjectState.Ignored;
 
+                // User-owned annotations and overrides follow the project, not the files on disk.
+                record.Tags = prior.Tags is null ? [] : [.. prior.Tags];
+                record.Note = prior.Note;
+                record.ToolOverrides = prior.ToolOverrides is null
+                    ? new Dictionary<ToolKind, string>()
+                    : new Dictionary<ToolKind, string>(prior.ToolOverrides);
+
                 // Names are cheap to re-derive; only keep a remembered one when it is still
                 // a plausible name, otherwise template junk propagates forever.
                 if (record.Name is null && prior.Name is not null)

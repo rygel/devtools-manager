@@ -345,6 +345,12 @@ internal static class Commands
                 string.Equals(f.Id, frameworkText, StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(f.Name, frameworkText, StringComparison.OrdinalIgnoreCase)));
 
+        if (args.Value("tag") is { } tagText)
+        {
+            var tag = tagText.Trim();
+            projects = projects.Where(p => p.Project.Tags.Any(t => string.Equals(t, tag, StringComparison.OrdinalIgnoreCase)));
+        }
+
         projects = args.Value("status") switch
         {
             "missing" => projects.Where(p => p.HasProblems),
@@ -373,6 +379,9 @@ internal static class Commands
                 incomplete = p.Project.Incomplete,
                 confidence = Math.Round(p.Project.Confidence, 2),
                 lastActivity = p.Project.LastActivityAt,
+                tags = p.Project.Tags,
+                note = p.Project.Note,
+                overrides = p.Project.ToolOverrides,
                 frameworks = FrameworkJson(p.Project),
                 tools = p.Resolution.Tools.Select(t => new
                 {
@@ -468,6 +477,13 @@ internal static class Commands
         Out.Line("  " + Out.DimText("last") + "    " + Format.Relative(record.LastActivityAt) +
                  (record.SizeBytes is not null ? "   " + HumanBytes.Format(record.SizeBytes) +
                      (record.ArtifactBytes is > 0 ? Out.DimText(" (" + HumanBytes.Format(record.ArtifactBytes) + " artifacts)") : "") : ""));
+        if (record.Tags.Count > 0)
+            Out.Line("  " + Out.DimText("tags") + "    " + string.Join(", ", record.Tags));
+        if (record.Note is not null)
+            Out.Line("  " + Out.DimText("note") + "    " + record.Note);
+        if (record.ToolOverrides.Count > 0)
+            Out.Line("  " + Out.DimText("override") + " " + string.Join(", ", record.ToolOverrides
+                .OrderBy(pair => pair.Key).Select(pair => ToolKinds.Display(pair.Key) + " " + pair.Value)));
         Out.Line();
 
         if (project.Resolution.Tools.Count == 0)
@@ -1198,6 +1214,49 @@ internal static class Commands
     {
         if (args.Positional.Count != 1) return Usage(ignored ? "devtools ignore <project-path>" : "devtools unignore <project-path>");
         var result = ProjectIgnore.Set(Store(), args.Positional[0], ignored);
+        Out.Line(result.Succeeded ? Out.GreenText(result.Message) : Out.RedText(result.Message));
+        return result.Succeeded ? 0 : 1;
+    }
+
+    public static int Tag(Args args)
+    {
+        const string usage = "devtools tag <project-path> --add <tag> | --remove <tag>";
+        if (args.Positional.Count != 1) return Usage(usage);
+        var add = args.Value("add");
+        var remove = args.Value("remove");
+        if ((add is null) == (remove is null)) return Usage(usage);
+        var result = add is not null
+            ? ProjectAnnotations.AddTag(Store(), args.Positional[0], add)
+            : ProjectAnnotations.RemoveTag(Store(), args.Positional[0], remove!);
+        Out.Line(result.Succeeded ? Out.GreenText(result.Message) : Out.RedText(result.Message));
+        return result.Succeeded ? 0 : 1;
+    }
+
+    public static int Note(Args args)
+    {
+        const string usage = "devtools note <project-path> --set <text> | --clear";
+        if (args.Positional.Count != 1) return Usage(usage);
+        var clear = args.Has("clear");
+        var text = args.Value("set");
+        if (clear == (text is not null)) return Usage(usage);
+        var result = ProjectAnnotations.SetNote(Store(), args.Positional[0], clear ? null : text);
+        Out.Line(result.Succeeded ? Out.GreenText(result.Message) : Out.RedText(result.Message));
+        return result.Succeeded ? 0 : 1;
+    }
+
+    public static int Override(Args args)
+    {
+        const string usage = "devtools override <project-path> --tool <tool> --version <version> | --clear";
+        if (args.Positional.Count != 1) return Usage(usage);
+        var toolText = args.Value("tool");
+        if (toolText is null) return Usage(usage);
+        if (!ToolKinds.TryParse(toolText, out var tool)) return Usage("Unknown tool '" + toolText + "'. " + usage);
+        var clear = args.Has("clear");
+        var version = args.Value("version");
+        if (clear == (version is not null)) return Usage(usage);
+        var result = clear
+            ? ProjectAnnotations.ClearOverride(Store(), args.Positional[0], tool)
+            : ProjectAnnotations.SetOverride(Store(), args.Positional[0], tool, version!);
         Out.Line(result.Succeeded ? Out.GreenText(result.Message) : Out.RedText(result.Message));
         return result.Succeeded ? 0 : 1;
     }
@@ -3003,6 +3062,7 @@ internal static class Commands
         Out.Line("    devtools list                 all projects with toolchain status");
         Out.Line("      --tool node --ecosystem java --status missing");
         Out.Line("      --framework spring-boot     projects declaring a framework");
+        Out.Line("      --tag <tag>                 projects labelled with a tag");
         Out.Line("      --stale 180                 not touched in 180 days");
         Out.Line("    devtools show <path|name>     requirement-by-requirement detail");
         Out.Line("      --explain                   where every version came from");
@@ -3014,6 +3074,10 @@ internal static class Commands
         Out.Line("    devtools verify-toolchain <path> [--yes]   verify an unpacked installation");
         Out.Line("    devtools ignore <path>        hide a project from lists and plans");
         Out.Line("    devtools unignore <path>      show an ignored project again");
+        Out.Line("    devtools tag <path> --add <tag> | --remove <tag>   label a project; list --tag filters by it");
+        Out.Line("    devtools note <path> --set <text> | --clear        attach or clear a project note");
+        Out.Line("    devtools override <path> --tool <tool> --version <v> | --clear");
+        Out.Line("                                  set or clear a manual version override above pin files");
         Out.Line("    devtools environments         list the local and available WSL environments");
         Out.Line("      --load DISTRO [--scan --yes]   load or rescan a WSL index");
         Out.Line("      --unused                    only versions no project uses");

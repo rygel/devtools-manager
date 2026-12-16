@@ -9,7 +9,7 @@ public sealed class Args
     {
         "json", "full", "explain", "apply", "yes", "measure", "scan", "no-inventory", "no-open",
         "unused", "dry-run", "no-probe", "no-git", "quiet", "verbose", "help", "all",
-        "follow-symlinks"
+        "follow-symlinks", "clear"
     };
 
     public string Command { get; private init; } = "help";

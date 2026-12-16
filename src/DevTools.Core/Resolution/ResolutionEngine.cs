@@ -120,7 +120,7 @@ public sealed class ResolutionEngine
     {
         var resolution = new ProjectResolution { ProjectKey = project.Key };
 
-        foreach (var group in project.Requirements.GroupBy(r => r.Tool))
+        foreach (var group in EffectiveRequirements(project).GroupBy(r => r.Tool))
         {
             var resolutionForTool = ResolveTool(group.Key, group.ToList());
             resolution.Tools.Add(resolutionForTool);
@@ -133,6 +133,30 @@ public sealed class ResolutionEngine
         }
 
         return resolution;
+    }
+
+    /// <summary>
+    /// Project declarations plus a synthetic requirement for each explicit manual override.
+    /// Overrides use precedence 0, above pin files (1), build declarations (2), inherited pins (3)
+    /// and advisories (4). An unset override adds nothing, so resolution is unchanged.
+    /// </summary>
+    private static IEnumerable<Requirement> EffectiveRequirements(ProjectRecord project)
+    {
+        foreach (var requirement in project.Requirements) yield return requirement;
+
+        if (project.ToolOverrides is null) yield break;
+        foreach (var (tool, raw) in project.ToolOverrides)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) continue;
+            yield return new Requirement
+            {
+                Tool = tool,
+                Raw = raw.Trim(),
+                Strength = RequirementStrength.Pinned,
+                Precedence = 0,
+                Provenance = Provenance.User("manual override set in devtools")
+            };
+        }
     }
 
     public ToolResolution ResolveTool(ToolKind tool, IReadOnlyList<Requirement> requirements)
@@ -316,7 +340,9 @@ public sealed class ResolutionEngine
 
         var pins = projects
             .Where(p => p.State == ProjectState.Active)
-            .SelectMany(p => p.Requirements
+            .SelectMany(p => EffectiveRequirements(p)
+                .GroupBy(r => r.Tool)
+                .Select(group => group.OrderBy(r => r.Precedence).ThenByDescending(r => r.Strength).First())
                 .Where(r => r.Strength == RequirementStrength.Pinned)
                 .Where(r => r.Provenance.Kind != ProvenanceKind.Inferred)   // inherited pins are not independent opinions
                 .Where(r => r.Constraint.Kind is ConstraintKind.Exact or ConstraintKind.Toolchain)

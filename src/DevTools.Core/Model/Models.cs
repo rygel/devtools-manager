@@ -52,6 +52,9 @@ public sealed class Provenance
     public static Provenance Inferred(string rule) =>
         new() { Kind = ProvenanceKind.Inferred, Note = rule };
 
+    public static Provenance User(string? note = null) =>
+        new() { Kind = ProvenanceKind.User, Note = note };
+
     public string Describe()
     {
         if (Kind == ProvenanceKind.Inferred) return "inferred: " + (Note ?? "heuristic");
@@ -254,6 +257,20 @@ public sealed class ProjectRecord
     public ProjectState State { get; set; } = ProjectState.Active;
 
     public string? SuppressedReason { get; set; }
+
+    /// <summary>User-owned labels. Preserved across rescans by project identity; never derived from files.</summary>
+    public List<string> Tags { get; set; } = [];
+
+    /// <summary>User-owned free-text note. Preserved across rescans by project identity.</summary>
+    public string? Note { get; set; }
+
+    /// <summary>
+    /// Explicit manual toolchain overrides, keyed by tool. These are user-owned and preserved across
+    /// rescans. An absent key means the user has not overridden that tool, so nothing changes;
+    /// <see cref="DevTools.Core.Resolution.ResolutionEngine"/> adds a user-precedence requirement
+    /// only for the keys present here.
+    /// </summary>
+    public Dictionary<ToolKind, string> ToolOverrides { get; set; } = [];
 
     /// <summary>Retained from an earlier scan because its directory was unavailable.</summary>
     public bool Stale { get; set; }

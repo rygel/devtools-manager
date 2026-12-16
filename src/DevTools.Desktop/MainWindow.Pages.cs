@@ -134,6 +134,9 @@ public sealed partial class MainWindow
             stack.Children.Add(Ui.Dim("Last activity " + FormatAge(project.LastActivityAt.Value), 12));
 
         stack.Children.Add(Ui.Divider());
+        stack.Children.Add(BuildProjectAnnotations(row));
+
+        stack.Children.Add(Ui.Divider());
         stack.Children.Add(Ui.Label("Requirements"));
         var tools = row.View.Resolution.Tools;
         if (tools.Count == 0)
@@ -349,6 +352,7 @@ public sealed partial class MainWindow
         var unverified =tool.Health == ToolchainHealth.Unverified && !tool.Stale;
         if (unverified)
             stack.Children.Add(Ui.Dim("This installation has not been confirmed. Verifying runs its executable once to read the version.", 12));
+        stack.Children.Add(BuildGlobalDefaultSection(row));
         _verifyTool.IsVisible = unverified;
         _toolDetail.Content = stack;
     }
