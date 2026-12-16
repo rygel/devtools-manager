@@ -86,7 +86,7 @@ No batch is considered done from a sub-agent summary alone.
 | #19 | Dockerfile and devcontainer drift comparison | In implementation |
 | #20 | Erlang inventory and requirements | In implementation |
 | #21 | Winget ownership detection and Python.org update route | In implementation |
-| #22 | Changelog/release-note links for outdated toolchains | In implementation |
+| #22 | Changelog/release-note links for outdated toolchains | Done in `ba9fa47` |
 | #25 | Declarative provider plugin extensibility | Queued |
 
 ## Active implementation batches
