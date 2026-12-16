@@ -40,6 +40,7 @@ public sealed class ProjectScanner
         new MillParser(),
         new ClojureParser(),
         new CiParser(),
+        new ContainerParser(),
         new EcosystemOnlyParser(Ecosystem.Nix, "nix"),
         new EcosystemOnlyParser(Ecosystem.Pascal, "pascal"),
         new SwiftParser(),
@@ -157,7 +158,7 @@ public sealed class ProjectScanner
                     // Running every parser for every project would tag all of them with all
                     // ecosystems. Only parsers whose ecosystem is actually present, plus the
                     // multi-tool pin parser, may contribute.
-                    var relevant = parser.Id is "pins" or "ci" || present.Contains(parser.Ecosystem) ||
+                    var relevant = parser.Id is "pins" or "ci" or "container" || present.Contains(parser.Ecosystem) ||
                                    (parser.Ecosystem == Ecosystem.Container && present.Contains(Ecosystem.Container));
 
                     if (!relevant) continue;

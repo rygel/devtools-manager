@@ -37,9 +37,6 @@ public sealed partial class JavaParser : IProjectParser
     [GeneratedRegex(@"apache-maven-([0-9][0-9.]*)-(?:bin|src)\.zip")]
     private static partial Regex MavenDistribution();
 
-    [GeneratedRegex(@"^FROM\s+(\S+)", RegexOptions.Multiline | RegexOptions.IgnoreCase)]
-    private static partial Regex DockerFrom();
-
     [GeneratedRegex(@"kotlin\(\s*[""'](?:jvm|android|multiplatform)[""']\s*\)\s*version\s*[""']([^""']+)[""']")]
     private static partial Regex GradleKotlinPlugin();
 
@@ -83,23 +80,6 @@ public sealed partial class JavaParser : IProjectParser
 
         if (context.Fs.FileExists(".mvn/wrapper/maven-wrapper.properties"))
             ParseWrapper(context, ".mvn/wrapper/maven-wrapper.properties", ToolKind.Maven);
-
-        if (context.Fs.FileExists("Dockerfile"))
-        {
-            var docker = context.Read("Dockerfile");
-            if (docker is not null)
-            {
-                foreach (Match match in DockerFrom().Matches(docker))
-                {
-                    var image = match.Groups[1].Value;
-                    if (!image.Contains("jdk", StringComparison.OrdinalIgnoreCase) &&
-                        !image.Contains("java", StringComparison.OrdinalIgnoreCase)) continue;
-
-                    context.Diagnostics.Add(Diagnostic.Info("container-base",
-                        $"base image {image} — containerised JDK, not managed locally"));
-                }
-            }
-        }
     }
 
     private static void ReadSingleLinePin(ProjectContext context, string file, ToolKind tool)

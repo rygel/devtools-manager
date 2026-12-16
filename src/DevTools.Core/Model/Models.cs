@@ -268,15 +268,21 @@ public sealed class ProjectRecord
     [JsonIgnore]
     public bool IsActive => State == ProjectState.Active;
 
-    /// <summary>The scanner could not interpret something. CI drift is a finding about the project, not a parse failure.</summary>
+    /// <summary>The scanner could not interpret something. Drift is a finding about the project, not a parse failure.</summary>
     [JsonIgnore]
-    public bool Incomplete => Diagnostics.Any(d => d.Severity != DiagnosticSeverity.Info && d.Code != DriftCode);
+    public bool Incomplete => Diagnostics.Any(d => d.Severity != DiagnosticSeverity.Info && d.Code != DriftCode && d.Code != ContainerDriftCode);
 
     /// <summary>CI installs a different tool version than the project declares.</summary>
     [JsonIgnore]
     public bool HasCiDrift => Diagnostics.Any(d => d.Code == DriftCode);
 
+    /// <summary>A Dockerfile base image or devcontainer declares a different tool version than the project.</summary>
+    [JsonIgnore]
+    public bool HasContainerDrift => Diagnostics.Any(d => d.Code == ContainerDriftCode);
+
     public const string DriftCode = "ci-drift";
+
+    public const string ContainerDriftCode = "container-drift";
 }
 
 public enum DiagnosticSeverity
