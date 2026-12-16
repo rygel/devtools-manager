@@ -105,6 +105,7 @@ These tools are discovered and shown, but the plan has no step for them. Their d
 | Free Pascal, Lazarus | fpcupdeluxe is a GUI tool and its command line is not documented | Official installers on [lazarus-ide.org](https://www.lazarus-ide.org/index.php?page=downloads) |
 | CMake, Meson, Conan | Installed through pip, pipx, or an OS installer | Conan documents `pip install conan --upgrade` ([page](https://docs.conan.io/2/installation.html)) |
 | Perl, Lua | perlbrew, plenv, luaenv and hererocks have no single documented in-place update | plenv and luaenv update with `git pull` inside their directory |
+| Erlang/OTP (system) | OTP documents install, not an in-place update command | Install a newer release from erlang.org/downloads or the OS package manager; asdf/mise installs use those managers' routes |
 
 ## OS package managers
 

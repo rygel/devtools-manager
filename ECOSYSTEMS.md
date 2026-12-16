@@ -70,7 +70,7 @@ exactly the bug that was fixed for PHP and Dart, and again for Deno.
 | **dmd** | `dub.json`, `dub.sdl` | none | PATH |
 | **perl** | `cpanfile`, `Makefile.PL`, `Build.PL`, `.perl-version` | none | PATH |
 | **lua** | `*.rockspec`, `.luarc.json`, `.luacheckrc` | none | PATH |
-| Erlang | `rebar.config`, `rebar.lock`, `erlang.mk` | none | not inventoried |
+| **Erlang** | `rebar.config`, `rebar.lock`, `erlang.mk` | `{minimum_otp_vsn, "x"}` in `rebar.config` (floor); asdf/mise pins | asdf, mise, `erl`/`rebar3` on PATH |
 
 `devtools migrate` rewrites existing declarations for **node, deno, python, java, ruby, dotnet**
 (see README §7). It never creates a file that does not exist.
