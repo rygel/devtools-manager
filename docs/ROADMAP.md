@@ -51,7 +51,7 @@ No batch is considered done from a sub-agent summary alone.
 |---|---|---|
 | #7 | Integrate stacked branches, CI, license, versioning, current artifacts | Queued; CI workflow can be prepared in parallel once the first batch lands |
 | #8 | Linux/macOS runtime, desktop accessibility and large-list performance validation | Queued after #7 |
-| #9 | Refresh Avalonia, SQLite and test-stack dependencies to compatible current versions | Queued after the first batch |
+| #9 | Refresh Avalonia, SQLite and test-stack dependencies to compatible current versions | Done in `e114e21` (Avalonia 12.2.2, Microsoft.Data.Sqlite 11.0.1, Microsoft.NET.Test.Sdk 18.13.0, xunit 2.9.3, xunit.runner.visualstudio 4.0.2) |
 | #23 | macOS trash-backed cleanup | Done in `3a42914` |
 | #24 | Remove or reintegrate orphan `DevTools.Server` | Done in `def42f9` |
 
