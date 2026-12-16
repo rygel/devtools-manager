@@ -10,9 +10,9 @@ public static class UpdateExecution
     /// <param name="releases">The release data the plan was built with. It and <paramref name="outdatedOnly"/> must match the dry run, or the token will not.</param>
     public static InstallResult Apply(SqliteStore store, string? tool, string fingerprint, string? stepToken = null,
         IReadOnlyDictionary<ToolKind, IReadOnlyList<EolCycle>>? releases = null, bool outdatedOnly = false,
-        CancellationToken cancellationToken = default, ActionPorts? ports = null)
+        ActionPorts? ports = null, CancellationToken cancellationToken = default)
     {
-        IReadOnlyList<PlannedStep> steps = [];
+        List<PlannedStep> steps = [];
         var run = ActionExecutor.Apply(store, new ActionRequest
         {
             Title = "update",

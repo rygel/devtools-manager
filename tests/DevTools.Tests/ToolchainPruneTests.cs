@@ -59,7 +59,8 @@ public sealed class ToolchainPruneTests
         Assert.Null(step.Hint);
         Assert.Empty(step.AffectedProjects);
         Assert.Empty(plan.Refused);
-        Assert.Contains("fnm install 20.11.0", step.ReinstallCommand);
+        Assert.Equal("fnm", step.Reinstall.FileName);
+        Assert.Equal(["install", "20.11.0"], step.Reinstall.Arguments);
         Assert.Contains("Reinstall with: fnm install 20.11.0", step.Rollback);
         Assert.Equal(plan.Plan, ToolchainPrunePlanner.Build(view).Plan);
     }
@@ -213,21 +214,24 @@ public sealed class ToolchainPruneTests
         {
             Toolchains = [Installed(ToolKind.Python, "3.12.4", "uv")]
         })).Steps);
-        Assert.Equal("uv python install 3.12.4", uv.ReinstallCommand);
+        Assert.Equal("uv", uv.Reinstall.FileName);
+        Assert.Equal(["python", "install", "3.12.4"], uv.Reinstall.Arguments);
         Assert.Contains("Reinstall with: uv python install 3.12.4", uv.Rollback);
 
         var system = Assert.Single(ToolchainPrunePlanner.Build(MachineView.Build(new IndexSnapshot
         {
             Toolchains = [Installed(ToolKind.Node, "20.11.0", "system")]
         })).Steps);
-        Assert.Null(system.ReinstallCommand);
+        Assert.False(system.Reinstall.Runnable);
+        Assert.Contains("No documented reinstall command", system.Reinstall.Instruction);
         Assert.Contains("No documented reinstall command", system.Rollback);
 
         var sdkman = Assert.Single(ToolchainPrunePlanner.Build(MachineView.Build(new IndexSnapshot
         {
             Toolchains = [Installed(ToolKind.Jdk, "21.0.2", "sdkman", rawVersion: "21.0.2-tem")]
         })).Steps);
-        Assert.Equal("sdk install java 21.0.2-tem", sdkman.ReinstallCommand);
+        Assert.False(sdkman.Reinstall.Runnable);
+        Assert.StartsWith("sdk install java 21.0.2-tem", sdkman.Reinstall.Instruction);
     }
 
     [Fact]

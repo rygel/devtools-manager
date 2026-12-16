@@ -46,12 +46,6 @@ public sealed class UndoStep
     public DateTimeOffset ForwardTimestamp { get; init; }
 
     [JsonIgnore]
-    public string? Manager { get; init; }
-
-    [JsonIgnore]
-    public string? Tool { get; init; }
-
-    [JsonIgnore]
     public string ObservedState { get; init; } = "";
 
     public string Command => FileName is null
@@ -85,8 +79,9 @@ public sealed record UndoPlanSummary(
     string Summary);
 
 /// <summary>
-/// Builds a read-only undo plan from the audit log, the byte-exact backups under
-/// <c>&lt;store&gt;/backups/&lt;plan-id&gt;</c>, and the platform trash. Nothing is changed here.
+/// Builds a read-only undo plan from the typed fields of a plan's audit entries: the outcome, the
+/// recorded backup path of each edit, the recorded reverse commands of each install, update and
+/// toolchain prune, and the platform trash. Nothing is changed here, and no text field is parsed.
 /// </summary>
 public static class UndoPlanner
 {
@@ -101,13 +96,14 @@ public static class UndoPlanner
         if (planId.Length == 0)
             return new UndoPlan { Error = "A plan id is required." };
 
-        var audit = store.ReadAudit(RecentAuditLimit);
-        var (entries, error) = SelectPlanEntries(audit, planId);
-        if (error is not null)
-            return new UndoPlan { PlanId = planId, Error = error };
+        var entries = store.ReadAudit(RecentAuditLimit)
+            .Where(entry => string.Equals(entry.PlanId, planId, StringComparison.OrdinalIgnoreCase) &&
+                            !string.Equals(entry.Action, "undo", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        if (entries.Count == 0)
+            return new UndoPlan { PlanId = planId, Error = $"No audit records were found for plan '{planId}'." };
 
         trash ??= PlatformTrash.Shared;
-        var snapshot = store.Load();
         var steps = new List<UndoStep>();
 
         foreach (var entry in entries)
@@ -117,7 +113,7 @@ public static class UndoPlanner
             {
                 case "migrate":
                 case "pin":
-                    AddFileStep(steps, entry, store.Root, snapshot);
+                    AddFileStep(steps, entry, store.Root);
                     break;
                 case "prune":
                 case "cache-clean":
@@ -125,16 +121,10 @@ public static class UndoPlanner
                         steps.Add(BuildTrashStep(entry, trash));
                     break;
                 case "install":
-                    if (IsOk(entry))
-                        AddInstallUndo(steps, entry);
-                    break;
                 case "update":
-                    if (IsOk(entry))
-                        AddUpdateUndo(steps, entry);
-                    break;
                 case "prune-toolchain":
                     if (IsOk(entry))
-                        AddToolchainPruneUndo(steps, entry);
+                        AddReverseCommands(steps, entry);
                     break;
             }
         }
@@ -181,21 +171,6 @@ public static class UndoPlanner
                 order.Add(entry.PlanId);
             }
             list.Add(entry);
-        }
-
-        foreach (var group in BuildPruneGroups(audit))
-        {
-            if (!groups.TryGetValue(group.Id, out var list))
-            {
-                list = [];
-                groups[group.Id] = list;
-                order.Add(group.Id);
-            }
-            else
-            {
-                list.Clear();
-            }
-            list.AddRange(group.Entries);
         }
 
         var summaries = new List<UndoPlanSummary>();
@@ -250,79 +225,6 @@ public static class UndoPlanner
         });
     }
 
-    internal static bool IsSafeBackupPlanId(string planId) =>
-        !string.IsNullOrWhiteSpace(planId) &&
-        planId is not "." and not ".." &&
-        planId.IndexOfAny(['/', '\\', '\0']) < 0 &&
-        !planId.Contains("..", StringComparison.Ordinal);
-
-    internal static string BackupName(string projectPath, string relativePath)
-    {
-        var safe = relativePath.Replace('/', '_').Replace('\\', '_');
-        var hash = Convert.ToHexString(
-            SHA256.HashData(Encoding.UTF8.GetBytes(projectPath)))[..12].ToLowerInvariant();
-        return $"{hash}-{safe}";
-    }
-
-    private static (List<AuditEntry> Entries, string? Error) SelectPlanEntries(IReadOnlyList<AuditEntry> audit, string planId)
-    {
-        var direct = audit
-            .Where(entry => entry.PlanId.Length > 0 &&
-                            string.Equals(entry.PlanId, planId, StringComparison.OrdinalIgnoreCase) &&
-                            !string.Equals(entry.Action, "undo", StringComparison.OrdinalIgnoreCase))
-            .ToList();
-        if (direct.Count > 0) return (direct, null);
-
-        foreach (var group in BuildPruneGroups(audit).AsEnumerable().Reverse())
-        {
-            if (string.Equals(group.Id, planId, StringComparison.OrdinalIgnoreCase))
-                return (group.Entries.ToList(), null);
-        }
-
-        return ([], $"No audit records were found for plan '{planId}'.");
-    }
-
-    private static List<(string Id, List<AuditEntry> Entries)> BuildPruneGroups(IReadOnlyList<AuditEntry> audit)
-    {
-        var groups = new List<(string Id, List<AuditEntry> Entries)>();
-        string? currentId = null;
-        List<AuditEntry>? current = null;
-
-        void Flush()
-        {
-            if (currentId is not null && current is { Count: > 0 })
-                groups.Add((currentId, current));
-            current = null;
-            currentId = null;
-        }
-
-        foreach (var entry in audit)
-        {
-            if (string.Equals(entry.Action, "prune-plan", StringComparison.OrdinalIgnoreCase) &&
-                string.Equals(entry.Outcome, "started", StringComparison.OrdinalIgnoreCase))
-            {
-                Flush();
-                var token = string.IsNullOrWhiteSpace(entry.Detail)
-                    ? entry.Timestamp.UtcTicks.ToString(CultureInfo.InvariantCulture)
-                    : entry.Detail.Trim();
-                currentId = "prune-" + token;
-                current = [];
-                continue;
-            }
-
-            if (string.Equals(entry.Action, "prune", StringComparison.OrdinalIgnoreCase) &&
-                string.IsNullOrWhiteSpace(entry.PlanId) && IsTrashed(entry))
-            {
-                current ??= [];
-                currentId ??= "prune-audit-" + entry.Timestamp.UtcTicks.ToString(CultureInfo.InvariantCulture);
-                current.Add(entry);
-            }
-        }
-
-        Flush();
-        return groups;
-    }
-
     private static bool IsOk(AuditEntry entry) =>
         string.Equals(entry.Outcome, "ok", StringComparison.OrdinalIgnoreCase);
 
@@ -355,7 +257,7 @@ public static class UndoPlanner
         var other => other
     };
 
-    private static void AddFileStep(List<UndoStep> steps, AuditEntry entry, string storeRoot, IndexSnapshot? snapshot)
+    private static void AddFileStep(List<UndoStep> steps, AuditEntry entry, string storeRoot)
     {
         var action = entry.Action.ToLowerInvariant();
         var outcome = entry.Outcome.ToLowerInvariant();
@@ -366,17 +268,17 @@ public static class UndoPlanner
         var description = $"{ActionLabel(action)} {entry.Detail ?? entry.Target}";
         var forwardAt = entry.Timestamp;
 
-        if (outcome == "created" || string.Equals(entry.Detail, "created", StringComparison.OrdinalIgnoreCase))
+        if (outcome == "created")
         {
             TryBuildCreatedFileRemoval(steps, entry, target, description, forwardAt);
             return;
         }
 
-        steps.Add(BuildFileRestore(entry, target, description, forwardAt, storeRoot, snapshot));
+        steps.Add(BuildFileRestore(entry, target, description, forwardAt, storeRoot));
     }
 
     private static UndoStep BuildFileRestore(AuditEntry entry, string target, string description,
-        DateTimeOffset forwardAt, string storeRoot, IndexSnapshot? snapshot)
+        DateTimeOffset forwardAt, string storeRoot)
     {
         UndoStep Refused(string message, string? backupPath = null) => new()
         {
@@ -391,13 +293,16 @@ public static class UndoPlanner
             ObservedState = message
         };
 
-        if (!IsSafeBackupPlanId(entry.PlanId))
-            return Refused("Refused: the audit entry's plan id cannot name a backup directory.");
+        if (string.IsNullOrWhiteSpace(entry.BackupPath))
+            return Refused($"Refused: no byte-exact backup was recorded for {target}.");
 
-        var backupDirectory = Path.Combine(storeRoot, "backups", entry.PlanId);
-        var backupPath = FindBackup(backupDirectory, target, snapshot);
-        if (backupPath is null)
-            return Refused($"Refused: no byte-exact backup for {target} was found under {backupDirectory}.");
+        // The audit log is only read here, but a backup path must still point into this store's backups.
+        var backupRoot = NormalizePath(Path.Combine(storeRoot, "backups")) + Path.DirectorySeparatorChar;
+        var backupPath = NormalizePath(entry.BackupPath);
+        if (!backupPath.StartsWith(backupRoot, PathComparison))
+            return Refused($"Refused: the recorded backup {entry.BackupPath} is outside {backupRoot}.");
+        if (!File.Exists(backupPath))
+            return Refused($"Refused: the recorded backup {backupPath} is missing.");
 
         if (PathSafety.HasLinkAllowMissing(target))
             return Refused("Refused: the target path contains a symbolic link or is unavailable.", backupPath);
@@ -613,149 +518,30 @@ public static class UndoPlanner
         return $"Restore {target} manually from your desktop Trash; 'gio trash' does not expose the moved location reliably to devtools.";
     }
 
-    private static void AddInstallUndo(List<UndoStep> steps, AuditEntry entry)
+    private static void AddReverseCommands(List<UndoStep> steps, AuditEntry entry)
     {
-        var target = entry.Target;
-        var at = target.LastIndexOf('@');
-        if (at <= 0 || at == target.Length - 1)
+        var action = entry.Action.ToLowerInvariant();
+        if (entry.Reverse is not { Count: > 0 } reverse)
         {
-            steps.Add(ManualStep(entry, "install", target, $"No tool and version could be read from '{target}'; review the installation manually."));
-            return;
-        }
-
-        var toolText = target[..at];
-        var version = target[(at + 1)..];
-        if (!ToolKinds.TryParse(toolText, out var tool))
-        {
-            steps.Add(ManualStep(entry, "install", target, $"No documented uninstall command is recorded for tool '{toolText}'; remove {target} with the manager that installed it."));
-            return;
-        }
-
-        var detail = entry.Detail ?? "";
-        var manager = FirstToken(detail).ToLowerInvariant();
-        if (manager.Length == 0)
-        {
-            steps.Add(ManualStep(entry, "install", target, $"No manager command was recorded for {target}; remove it with the manager that installed it."));
-            return;
-        }
-
-        var synthetic = SyntheticToolchain(tool, version, manager, SyntheticPath(manager, tool, version));
-        var pruneStep = PruneStepFor(synthetic);
-        if (pruneStep is null)
-        {
-            steps.Add(ManualStep(entry, "install", target,
-                $"No documented per-version uninstall command for {ToolKinds.Display(tool)} {version} via {manager}; remove it with the manager that installed it."));
-            return;
-        }
-
-        if (pruneStep.Manual)
-        {
-            var instruction = pruneStep.Hint ?? pruneStep.Description;
-            steps.Add(ManualStep(entry, "install", target, instruction, manager, ToolKinds.Display(tool)));
-            return;
-        }
-
-        steps.Add(CommandStep(entry, "install", target,
-            $"Undo install of {ToolKinds.Display(tool)} {version} (manager {manager})",
-            pruneStep.FileName!, pruneStep.Arguments, pruneStep.Display, manager, ToolKinds.Display(tool)));
-    }
-
-    private static void AddUpdateUndo(List<UndoStep> steps, AuditEntry entry)
-    {
-        var target = entry.Target;
-        var toolText = FirstToken(target);
-        var toolKnown = ToolKinds.TryParse(toolText, out var tool);
-        var rollback = entry.Rollback ?? "";
-        var previous = ParseRollback(rollback);
-        if (previous.Count == 0)
-        {
-            var message = string.IsNullOrWhiteSpace(rollback)
-                ? $"No previous version was recorded for this update ({entry.Detail ?? target}); review the change manually."
-                : rollback;
-            steps.Add(ManualStep(entry, "update", target, message));
-            return;
-        }
-
-        foreach (var install in previous)
-        {
-            if (!toolKnown)
+            var instruction = action switch
             {
-                steps.Add(ManualStep(entry, "update", target,
-                    $"No documented rollback command for tool '{toolText}'; reinstall {install.Version} from {install.Path} (manager {install.Manager}) manually."));
-                continue;
-            }
+                "update" => $"No previous version was recorded for this update ({entry.Detail ?? entry.Target}); review the change manually.",
+                "install" => $"No uninstall command was recorded for {entry.Target}; remove it with the manager that installed it.",
+                _ => $"No reinstall command was recorded for {entry.Target}; reinstall it with the manager that installed it."
+            };
+            steps.Add(ManualStep(entry, action, entry.Target, instruction));
+            return;
+        }
 
-            var synthetic = SyntheticToolchain(tool, install.Version, install.Manager, install.Path);
-            var pruneStep = PruneStepFor(synthetic);
-            var reinstall = pruneStep?.ReinstallCommand;
-            if (string.IsNullOrWhiteSpace(reinstall))
-            {
-                steps.Add(ManualStep(entry, "update", target,
-                    $"No documented reinstall command for {ToolKinds.Display(tool)} {install.Version} (manager {install.Manager}); reinstall it with the manager that installed it. {rollback}"));
-                continue;
-            }
-
-            var parts = SplitCommand(reinstall);
-            if (parts.Count == 0)
-            {
-                steps.Add(ManualStep(entry, "update", target, reinstall));
-                continue;
-            }
-
-            if (IsShellManager(install.Manager))
-            {
-                steps.Add(ManualStep(entry, "update", target, reinstall, install.Manager, ToolKinds.Display(tool)));
-                continue;
-            }
-
-            steps.Add(CommandStep(entry, "update", target,
-                $"Roll back update of {ToolKinds.Display(tool)} to {install.Version} (manager {install.Manager})",
-                parts[0], parts.Skip(1).ToList(), reinstall, install.Manager, ToolKinds.Display(tool)));
+        foreach (var command in reverse)
+        {
+            steps.Add(command.Runnable
+                ? CommandStep(entry, action, entry.Target, command.Description, command.FileName!, command.Arguments.ToList(), command.Display)
+                : ManualStep(entry, action, entry.Target, command.Instruction ?? command.Description));
         }
     }
 
-    private static void AddToolchainPruneUndo(List<UndoStep> steps, AuditEntry entry)
-    {
-        var target = entry.Target;
-        var manager = ParseManagerFromPruneTarget(target);
-        var rollback = entry.Rollback ?? "";
-        const string Marker = "Reinstall with: ";
-        var markerAt = rollback.IndexOf(Marker, StringComparison.Ordinal);
-        if (markerAt < 0)
-        {
-            var message = string.IsNullOrWhiteSpace(rollback)
-                ? $"No documented reinstall command was recorded for {target}; reinstall it with the manager that installed it."
-                : rollback;
-            steps.Add(ManualStep(entry, "prune-toolchain", target, message, manager));
-            return;
-        }
-
-        var command = rollback[(markerAt + Marker.Length)..].Trim();
-        if (command.Length == 0)
-        {
-            steps.Add(ManualStep(entry, "prune-toolchain", target, rollback, manager));
-            return;
-        }
-
-        var parts = SplitCommand(command);
-        if (parts.Count == 0)
-        {
-            steps.Add(ManualStep(entry, "prune-toolchain", target, rollback, manager));
-            return;
-        }
-
-        if (IsShellManager(manager))
-        {
-            steps.Add(ManualStep(entry, "prune-toolchain", target, command, manager));
-            return;
-        }
-
-        steps.Add(CommandStep(entry, "prune-toolchain", target,
-            $"Reinstall pruned toolchain {target}", parts[0], parts.Skip(1).ToList(), command, manager));
-    }
-
-    private static UndoStep ManualStep(AuditEntry entry, string action, string target, string instruction,
-        string? manager = null, string? tool = null) => new()
+    private static UndoStep ManualStep(AuditEntry entry, string action, string target, string instruction) => new()
     {
         Action = action,
         Target = target,
@@ -765,13 +551,11 @@ public static class UndoPlanner
         Outcome = "manual",
         Message = instruction,
         ForwardTimestamp = entry.Timestamp,
-        Manager = manager,
-        Tool = tool,
         ObservedState = "manual|" + instruction
     };
 
     private static UndoStep CommandStep(AuditEntry entry, string action, string target, string description,
-        string fileName, List<string> arguments, string instruction, string? manager = null, string? tool = null)
+        string fileName, List<string> arguments, string instruction)
     {
         var command = fileName + (arguments.Count == 0 ? "" : " " + string.Join(' ', arguments));
         return new UndoStep
@@ -786,137 +570,8 @@ public static class UndoPlanner
             Outcome = "planned",
             Message = "Run documented command: " + command,
             ForwardTimestamp = entry.Timestamp,
-            Manager = manager,
-            Tool = tool,
             ObservedState = "command|" + command
         };
-    }
-
-    private static Toolchain SyntheticToolchain(ToolKind tool, string version, string manager, string path) => new()
-    {
-        Tool = tool,
-        Version = version,
-        RawVersion = version,
-        Manager = manager,
-        Path = path,
-        Health = ToolchainHealth.Ok
-    };
-
-    private static ToolchainPruneStep? PruneStepFor(Toolchain toolchain)
-    {
-        try
-        {
-            var view = MachineView.Build(new IndexSnapshot { Toolchains = [toolchain] });
-            return ToolchainPrunePlanner.Build(view).Steps.FirstOrDefault();
-        }
-        catch (Exception ex) when (ex is ArgumentException or FormatException or InvalidOperationException)
-        {
-            return null;
-        }
-    }
-
-    private static string SyntheticPath(string manager, ToolKind tool, string version)
-    {
-        var safeTool = ToolKinds.Display(tool);
-        return manager == "rustup"
-            ? "/synthetic/toolchains/" + version
-            : "/synthetic/" + manager + "/" + safeTool + "/" + version;
-    }
-
-    private static bool IsShellManager(string? manager) =>
-        (manager ?? "").Trim().ToLowerInvariant() is "sdkman" or "nvm" or "nvm-windows";
-
-    private static List<string> SplitCommand(string command) =>
-        command.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries).ToList();
-
-    private static string FirstToken(string text)
-    {
-        var trimmed = text.TrimStart();
-        if (trimmed.Length == 0) return "";
-        var space = trimmed.IndexOfAny([' ', '\t']);
-        return space < 0 ? trimmed : trimmed[..space];
-    }
-
-    private static List<(string Version, string Path, string Manager)> ParseRollback(string rollback)
-    {
-        var result = new List<(string, string, string)>();
-        const string Start = "Before: ";
-        var start = rollback.IndexOf(Start, StringComparison.Ordinal);
-        if (start < 0) return result;
-        start += Start.Length;
-        var end = rollback.IndexOf(". To roll back", start, StringComparison.Ordinal);
-        var segment = end > start ? rollback[start..end] : rollback[start..];
-
-        foreach (var part in segment.Split("; ", StringSplitOptions.RemoveEmptyEntries))
-        {
-            const string ManagerMarker = " (manager ";
-            var managerAt = part.LastIndexOf(ManagerMarker, StringComparison.Ordinal);
-            if (managerAt < 0) continue;
-            var manager = part[(managerAt + ManagerMarker.Length)..].Trim().TrimEnd(')');
-            var rest = part[..managerAt];
-            var at = rest.LastIndexOf(" at ", StringComparison.Ordinal);
-            if (at <= 0) continue;
-            var version = rest[..at].Trim();
-            var path = rest[(at + 4)..].Trim();
-            if (version.Length == 0 || path.Length == 0) continue;
-            result.Add((version, path, manager));
-        }
-
-        return result;
-    }
-
-    private static string ParseManagerFromPruneTarget(string target)
-    {
-        const string Marker = "(manager ";
-        var at = target.IndexOf(Marker, StringComparison.Ordinal);
-        if (at < 0) return "";
-        var start = at + Marker.Length;
-        var close = target.IndexOf(')', start);
-        if (close < 0) return "";
-        var manager = target[start..close].Trim();
-        return manager.Equals("unknown", StringComparison.OrdinalIgnoreCase) ? "" : manager;
-    }
-
-    private static string? FindBackup(string backupDirectory, string target, IndexSnapshot? snapshot)
-    {
-        if (!Directory.Exists(backupDirectory) || !Path.IsPathFullyQualified(target)) return null;
-
-        var roots = new List<string>();
-        void AddRoot(string? path)
-        {
-            if (string.IsNullOrWhiteSpace(path)) return;
-            if (!roots.Contains(path, StringComparer.Ordinal)) roots.Add(path);
-            var normalized = NormalizePath(path);
-            if (!roots.Contains(normalized, StringComparer.Ordinal)) roots.Add(normalized);
-        }
-
-        if (snapshot is not null)
-        {
-            foreach (var project in snapshot.Projects)
-                AddRoot(project.Path);
-        }
-
-        AddRoot(Path.GetDirectoryName(target));
-
-        var candidates = new HashSet<string>(PathComparison == StringComparison.OrdinalIgnoreCase
-            ? StringComparer.OrdinalIgnoreCase
-            : StringComparer.Ordinal);
-        var separator = Path.DirectorySeparatorChar;
-        foreach (var root in roots)
-        {
-            if (root.Length == 0) continue;
-            var trimmedRoot = root.TrimEnd('/', '\\');
-            var prefix = trimmedRoot + separator;
-            if (!target.StartsWith(prefix, PathComparison) &&
-                !target.StartsWith(trimmedRoot + "/", PathComparison))
-                continue;
-            var relative = target[prefix.Length..];
-            if (relative.Length == 0) continue;
-            var candidate = Path.Combine(backupDirectory, BackupName(root, relative));
-            if (File.Exists(candidate)) candidates.Add(candidate);
-        }
-
-        return candidates.Count == 1 ? candidates.First() : null;
     }
 
     private static bool ChangedSinceForward(string path, DateTimeOffset forwardAt, out string detail)

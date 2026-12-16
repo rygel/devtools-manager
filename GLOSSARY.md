@@ -31,3 +31,13 @@ process runner (`IProcessRunner`) and the trash (`ITrash`). Code: `ActionPorts`.
 
 **Trash**: the platform's recoverable deletion: the Recycle Bin on Windows, `~/.Trash` on macOS,
 `gio trash` on Linux. Code: `ITrash`, `PlatformTrash`.
+
+**Audit record**: one entry in the append-only audit log (DESIGN.md §10.3 rule 6). A step writes a
+`started` entry before it runs and a final entry after. The final entry carries the typed facts
+undo needs: the outcome, the backup path of an edit, and the reverse commands of a toolchain
+change. Code: `AuditEntry`.
+
+**Reverse command**: the manager command that takes back one install, update or toolchain prune,
+as an argv array, or a manual instruction when the manager cannot run it unattended. It is
+recorded when the step runs, by the same provider code that built the forward command, so undo
+never parses the text fields. Code: `ManagerCommand`.

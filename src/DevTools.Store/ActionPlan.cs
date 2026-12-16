@@ -19,8 +19,11 @@ public abstract record ActionStep
 
     public bool Reversible { get; init; }
 
-    /// <summary>For steps that replace or remove a toolchain: what existed before and how to get it back.</summary>
+    /// <summary>For steps that replace or remove a toolchain: what existed before and how to get it back, in words.</summary>
     public string? Rollback { get; init; }
+
+    /// <summary>The commands that reverse this step once it ran, written to its final audit entry for undo.</summary>
+    public IReadOnlyList<ManagerCommand>? Reverse { get; init; }
 
     /// <summary>
     /// Rechecked under the lock immediately before the step runs. A returned message refuses the step:

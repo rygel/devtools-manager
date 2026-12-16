@@ -23,9 +23,9 @@ public sealed record ToolchainPruneResult(
 public static class ToolchainPruneExecution
 {
     public static ToolchainPruneResult Apply(SqliteStore store, IReadOnlyCollection<string>? forceProjects,
-        string fingerprint, CancellationToken cancellationToken = default, ActionPorts? ports = null)
+        string fingerprint, ActionPorts? ports = null, CancellationToken cancellationToken = default)
     {
-        IReadOnlyList<ToolchainPruneStep> steps = [];
+        List<ToolchainPruneStep> steps = [];
         var run = ActionExecutor.Apply(store, new ActionRequest
         {
             Title = "toolchain prune",
@@ -61,7 +61,8 @@ public static class ToolchainPruneExecution
             {
                 Action = "prune-toolchain", Target = target, Detail = step.Display, Rollback = step.Rollback,
                 FileName = step.FileName, Arguments = step.Arguments,
-                SuccessMessage = "Uninstalled; rescan to refresh the inventory."
+                SuccessMessage = "Uninstalled; rescan to refresh the inventory.",
+                Reverse = [step.Reinstall]
             };
     }
 }

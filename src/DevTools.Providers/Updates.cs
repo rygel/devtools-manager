@@ -65,6 +65,7 @@ public static class UpdatePlanner
                     target = step;
                 }
                 target.Installs.Add($"{toolchain.Version} at {toolchain.Path} (manager {toolchain.Manager ?? "unknown"})");
+                target.Reverse.Add(ToolchainPrunePlanner.Reinstall(toolchain));
             }
         }
 

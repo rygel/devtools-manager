@@ -205,7 +205,7 @@ public sealed partial class MainWindow
             if (choice.Distribution is null)
             {
                 var token = _installCancellation.Token;
-                var result = await Task.Run(() => InstallExecution.Apply(_store, choice.Step.Tool, choice.Step.Version, choice.Step.Plan, token));
+                var result = await Task.Run(() => InstallExecution.Apply(_store, choice.Step.Tool, choice.Step.Version, choice.Step.Plan, cancellationToken: token));
                 _status.Text = result.Error ?? string.Join("; ", result.Items.Select(item => item.Message));
             }
             else

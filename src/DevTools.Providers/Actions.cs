@@ -1,7 +1,8 @@
-using DevTools.Core.Model;
-using DevTools.Core.Resolution;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json.Serialization;
+using DevTools.Core.Model;
+using DevTools.Core.Resolution;
 
 namespace DevTools.Providers;
 
@@ -178,6 +179,13 @@ public sealed class PlannedStep
     /// <summary>For update steps: each installed version this command would replace, for example "22.1.0 at C:\...\node.exe (manager fnm)". Used for rollback notes.</summary>
     public List<string> Installs { get; } = [];
 
+    /// <summary>
+    /// How to reverse this step once it ran: for an install, the uninstall command; for an update, the reinstall
+    /// command of each version it replaces. Recorded in the audit log so undo never re-derives it.
+    /// </summary>
+    [JsonIgnore]
+    public List<ManagerCommand> Reverse { get; } = [];
+
     /// <summary>For update steps: what the cached release data says, for example "20.11.0 → 20.19.4". Not part of the plan token.</summary>
     public string? Available { get; set; }
 
@@ -292,7 +300,24 @@ public static class InstallPlanner
         });
     }
 
+    /// <summary>The install step for one missing version, with the uninstall command that reverses it when the step runs.</summary>
     internal static PlannedStep BuildStep(MissingToolchain missing, string manager, PluginCatalog? plugins = null)
+    {
+        var step = InstallStep(missing, manager, plugins);
+        if (!step.Manual && step.FileName is not null)
+        {
+            // The new installation is not in the index yet; its manager, tool and version are all uninstall needs.
+            // The path stands in for rustup's toolchain directory name, which is the installed version.
+            step.Reverse.Add(ToolchainPrunePlanner.Uninstall(new Toolchain
+            {
+                Tool = missing.Tool, Version = step.Version, RawVersion = step.Version, Manager = manager, Path = step.Version
+            }));
+        }
+
+        return step;
+    }
+
+    private static PlannedStep InstallStep(MissingToolchain missing, string manager, PluginCatalog? plugins)
     {
         var version = CleanVersion(missing);
         var tool = missing.Tool;

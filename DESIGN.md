@@ -935,6 +935,13 @@ Where the underlying manager supports it, `devtools undo <plan-id>` reverses: re
 uninstalls installed versions, restores trashed paths. Explicitly best-effort and labelled so in
 the UI; nothing is promised that the manager cannot deliver.
 
+**As built.** Undo reads only typed audit fields. A file edit's final entry records the exact
+backup path the executor wrote (it must lie under the store's `backups/` directory). An install
+records the manager's uninstall command; an update records the reinstall command of each version it
+replaced; a toolchain prune records the reinstall command. Each is an argv array or, for managers
+that are shell functions or have no documented command, a manual instruction. Trashed paths are
+looked up in the platform trash by path and time.
+
 ---
 
 ## 11. Storage

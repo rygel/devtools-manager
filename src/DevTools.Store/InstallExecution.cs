@@ -9,7 +9,7 @@ public sealed record InstallResult(bool Succeeded, IReadOnlyList<InstallItemResu
 public static class InstallExecution
 {
     public static InstallResult Apply(SqliteStore store, string? tool, string? version, string fingerprint,
-        CancellationToken cancellationToken = default, ActionPorts? ports = null)
+        ActionPorts? ports = null, CancellationToken cancellationToken = default)
     {
         IReadOnlyList<PlannedStep> steps = [];
         var run = ActionExecutor.Apply(store, new ActionRequest
@@ -50,6 +50,7 @@ public static class ToolchainSteps
             : new CommandStep
             {
                 Action = action, Target = target, Detail = step.Display,
-                FileName = step.FileName, Arguments = step.Arguments, Timeout = timeout, SuccessMessage = success
+                FileName = step.FileName, Arguments = step.Arguments, Timeout = timeout, SuccessMessage = success,
+                Reverse = step.Reverse
             };
 }

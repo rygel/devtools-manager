@@ -742,7 +742,8 @@ public static class MigrationFile
 /// </summary>
 public static class MigrationExecutor
 {
-    public static (bool Ok, string Message) Apply(FileEdit edit, string backupRoot, string planId)
+    /// <returns>Whether the edit was written, why not, and the byte-exact backup of the replaced file (null when the edit created the file).</returns>
+    public static (bool Ok, string Message, string? BackupPath) Apply(FileEdit edit, string backupRoot, string planId)
     {
         try
         {
@@ -755,15 +756,19 @@ public static class MigrationExecutor
                 : StringComparison.Ordinal;
 
             if (!full.StartsWith(root + Path.DirectorySeparatorChar, comparison))
-                return (false, "path escapes the project root");
+                return (false, "path escapes the project root", null);
 
-            if (edit.CreatesFile) return Create(edit, full);
+            if (edit.CreatesFile)
+            {
+                var (created, message) = Create(edit, full);
+                return (created, message, null);
+            }
 
-            if (ArtifactCleanup.HasUnsafePath(full)) return (false, "path contains a symbolic link or is unavailable");
+            if (ArtifactCleanup.HasUnsafePath(full)) return (false, "path contains a symbolic link or is unavailable", null);
 
             var current = MigrationFile.Read(full, out var hadBom);
-            if (current is null) return (false, "file unreadable");
-            if (current != edit.Before) return (false, "file changed since the plan was built");
+            if (current is null) return (false, "file unreadable", null);
+            if (current != edit.Before) return (false, "file changed since the plan was built", null);
 
             var backupDirectory = Path.Combine(backupRoot, planId);
             Directory.CreateDirectory(backupDirectory);
@@ -771,14 +776,14 @@ public static class MigrationExecutor
             File.Copy(full, backupPath, overwrite: false);
             var backup = MigrationFile.Read(backupPath, out var backupBom);
             if (backup != edit.Before || backupBom != hadBom || ArtifactCleanup.HasUnsafePath(full) || MigrationFile.Read(full, out _) != edit.Before)
-                return (false, "file changed while the backup was created");
+                return (false, "file changed while the backup was created", backupPath);
 
             File.WriteAllText(full, edit.After, new UTF8Encoding(hadBom));
-            return (true, "ok");
+            return (true, "ok", backupPath);
         }
         catch (Exception ex)
         {
-            return (false, ex.GetType().Name + ": " + ex.Message);
+            return (false, ex.GetType().Name + ": " + ex.Message, null);
         }
     }
 

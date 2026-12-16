@@ -339,13 +339,13 @@ public sealed class MigrationPlanTests : IDisposable
         });
 
         var backupRoot = Path.Combine(_root, "backups");
-        var (ok, message) = MigrationExecutor.Apply(plan.Edits[0], backupRoot, "test-plan");
+        var (ok, message, backupPath) = MigrationExecutor.Apply(plan.Edits[0], backupRoot, "test-plan");
 
         Assert.True(ok, message);
         Assert.Equal("24\n", File.ReadAllText(path));
 
         var backups = Directory.GetFiles(Path.Combine(backupRoot, "test-plan"));
-        Assert.Single(backups);
+        Assert.Equal(backupPath, Assert.Single(backups));
         Assert.Equal("18.20.2\n", File.ReadAllText(backups[0]));
     }
 
@@ -365,7 +365,7 @@ public sealed class MigrationPlanTests : IDisposable
 
         File.WriteAllText(path, "20.11.0\n");
 
-        var (ok, message) = MigrationExecutor.Apply(plan.Edits[0], Path.Combine(_root, "backups"), "p");
+        var (ok, message, _) = MigrationExecutor.Apply(plan.Edits[0], Path.Combine(_root, "backups"), "p");
 
         Assert.False(ok);
         Assert.Contains("changed", message);
@@ -385,7 +385,7 @@ public sealed class MigrationPlanTests : IDisposable
         Directory.CreateDirectory(Path.Combine(_root, "api"));
         File.WriteAllText(Path.Combine(_root, "outside.txt"), "x");
 
-        var (ok, message) = MigrationExecutor.Apply(edit, Path.Combine(_root, "backups"), "p");
+        var (ok, message, _) = MigrationExecutor.Apply(edit, Path.Combine(_root, "backups"), "p");
 
         Assert.False(ok);
         Assert.Contains("escapes", message);

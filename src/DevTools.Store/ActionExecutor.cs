@@ -74,9 +74,9 @@ public static class ActionExecutor
             }
 
             if (!context.Audit(step, ActionOutcomes.Started, null)) { error = AuditUnavailable; break; }
-            var (outcome, message) = Run(step, context);
+            var (outcome, message, backupPath) = Run(step, context);
             items.Add(new(step, outcome, message));
-            if (!context.Audit(step, outcome, message)) { error = FinalAuditFailed; break; }
+            if (!context.Audit(step, outcome, message, backupPath)) { error = FinalAuditFailed; break; }
             if (outcome == ActionOutcomes.Failed && plan.StopOnFailure) { error = StoppedAfterFailure; break; }
         }
 
@@ -103,7 +103,13 @@ public static class ActionExecutor
         return new(false, request.PlanId ?? "", token, [], message, null);
     }
 
-    private static (string Outcome, string Message) Run(ActionStep step, RunContext context)
+    /// <summary>What one step did. <see cref="BackupPath"/> is the byte-exact backup an edit wrote, recorded so undo can find it.</summary>
+    private readonly record struct StepResult(string Outcome, string Message, string? BackupPath = null)
+    {
+        public static implicit operator StepResult((string Outcome, string Message) result) => new(result.Outcome, result.Message);
+    }
+
+    private static StepResult Run(ActionStep step, RunContext context)
     {
         try
         {
@@ -135,12 +141,12 @@ public static class ActionExecutor
         return (ActionOutcomes.Failed, result.Error ?? (output.Length > 0 ? output : "exit code " + result.ExitCode));
     }
 
-    private static (string, string) EditFile(EditFileStep step, RunContext context)
+    private static StepResult EditFile(EditFileStep step, RunContext context)
     {
         if (!step.Edit.CreatesFile) context.BackupDirectoryUsed = true;
-        var (ok, message) = MigrationExecutor.Apply(step.Edit, context.BackupRoot, context.PlanId);
-        if (!ok) return (ActionOutcomes.Failed, message);
-        return (step.Edit.CreatesFile ? ActionOutcomes.Created : ActionOutcomes.Ok, message);
+        var (ok, message, backupPath) = MigrationExecutor.Apply(step.Edit, context.BackupRoot, context.PlanId);
+        if (!ok) return new(ActionOutcomes.Failed, message, backupPath);
+        return new(step.Edit.CreatesFile ? ActionOutcomes.Created : ActionOutcomes.Ok, message, backupPath);
     }
 
     private static (string, string) MoveToTrash(ActionStep step, RunContext context)
@@ -239,16 +245,22 @@ public static class ActionExecutor
 
         public string? BackupDirectoryIfUsed => BackupDirectoryUsed ? Path.Combine(BackupRoot, PlanId) : null;
 
-        public bool Audit(ActionStep step, string outcome, string? message) => store.AppendAudit(new AuditEntry
+        public bool Audit(ActionStep step, string outcome, string? message, string? backupPath = null)
         {
-            PlanId = PlanId,
-            Action = step.Action,
-            Target = step.Target,
-            Detail = step.Detail,
-            Outcome = outcome,
-            Reversible = step.Reversible,
-            Rollback = step.Rollback,
-            Message = message
-        });
+            var final = outcome != ActionOutcomes.Started;
+            return store.AppendAudit(new AuditEntry
+            {
+                PlanId = PlanId,
+                Action = step.Action,
+                Target = step.Target,
+                Detail = step.Detail,
+                Outcome = outcome,
+                Reversible = step.Reversible,
+                Rollback = step.Rollback,
+                Message = message,
+                BackupPath = backupPath,
+                Reverse = final && step.Reverse is { Count: > 0 } reverse ? reverse.ToList() : null
+            });
+        }
     }
 }
