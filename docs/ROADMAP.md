@@ -59,7 +59,7 @@ No batch is considered done from a sub-agent summary alone.
 
 | Issue | Gap | Status |
 |---|---|---|
-| #10 | Support output and docs must distinguish resolved, inventoried, advisory and detected-only; remove stale JSON-store/tier/network statements | In implementation |
+| #10 | Support output and docs must distinguish resolved, inventoried, advisory and detected-only; remove stale JSON-store/tier/network statements | Done in `b432a5c` |
 
 ### Management completeness
 
