@@ -186,10 +186,10 @@ public sealed class ProjectScanner
                     foreach (var file in candidate.MarkerFiles)
                     {
                         // Weak markers (README, .gitignore) say "this is a project" but never
-                        // "this is a Node project" — only strong markers establish an ecosystem.
-                        if (!MarkerCatalog.Strong.ContainsKey(file)) continue;
-                        if (MarkerCatalog.TryClassify(file, out var ecosystem, out _))
-                            present.Add(ecosystem);
+                        // "this is a Node project" - only strong markers establish an ecosystem.
+                        // Classification covers both name and suffix markers (.csproj, .tf, .nimble).
+                        if (!MarkerCatalog.TryClassify(file, out var ecosystem, out var strong) || !strong) continue;
+                        present.Add(ecosystem);
                     }
 
                     foreach (var parser in _parsers)
