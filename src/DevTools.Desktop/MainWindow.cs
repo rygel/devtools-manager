@@ -14,18 +14,29 @@ namespace DevTools.Desktop;
 public sealed partial class MainWindow : Window, IDisposable
 {
     private static readonly string[] PageNames = OperatingSystem.IsWindows()
-        ? ["Projects", "Toolchains", "Disk", "Migration", "Supported", "WSL"]
-        : ["Projects", "Toolchains", "Disk", "Migration", "Supported"];
+        ? ["Projects", "Toolchains", "Disk", "Migration", "Supported", "WSL", "Dashboard", "Activity"]
+        : ["Projects", "Toolchains", "Disk", "Migration", "Supported", "Dashboard", "Activity"];
 
-    private static readonly string[] PageHints =
-    [
-        "",
-        "",
-        "Disk used by each project, and the build artifacts that can be moved to the trash.",
-        "Rewrite an existing version declaration across the projects of one environment.",
-        SupportCatalog.Summary(),
-        "Windows Subsystem for Linux distributions, each with its own index."
-    ];
+    private static readonly string[] PageHints = OperatingSystem.IsWindows()
+        ? [
+            "",
+            "",
+            "Disk used by each project, and the build artifacts that can be moved to the trash.",
+            "Rewrite an existing version declaration across the projects of one environment.",
+            SupportCatalog.Summary(),
+            "Windows Subsystem for Linux distributions, each with its own index.",
+            "Projects needing attention, missing toolchains, conflicts, measured artifacts and ecosystem mix for the selected environment.",
+            "Recent actions from the audit log and scan history for the selected environment."
+        ]
+        : [
+            "",
+            "",
+            "Disk used by each project, and the build artifacts that can be moved to the trash.",
+            "Rewrite an existing version declaration across the projects of one environment.",
+            SupportCatalog.Summary(),
+            "Projects needing attention, missing toolchains, conflicts, measured artifacts and ecosystem mix for the selected environment.",
+            "Recent actions from the audit log and scan history for the selected environment."
+        ];
 
     private readonly SqliteStore _store;
     private readonly EndOfLifeService _eol;
@@ -151,7 +162,10 @@ public sealed partial class MainWindow : Window, IDisposable
         _pages[2] = BuildDiskPage();
         _pages[3] = BuildMigrationPage();
         _pages[4] = BuildSupportedPage();
-        if (_pages.Length > 5) _pages[5] = BuildWslPage();
+        var wslPage = Array.IndexOf(PageNames, "WSL");
+        if (wslPage >= 0) _pages[wslPage] = BuildWslPage();
+        _pages[Array.IndexOf(PageNames, "Dashboard")] = BuildDashboardPage();
+        _pages[Array.IndexOf(PageNames, "Activity")] = BuildActivityPage();
 
         var pageHost = new Grid();
         foreach (var page in _pages) pageHost.Children.Add(page);
@@ -319,7 +333,11 @@ public sealed partial class MainWindow : Window, IDisposable
         _summary.IsVisible = overview;
         _pageHint.IsVisible = !overview;
         _pageHint.Text = PageHints[index];
+        if (PageNames[index] == "Dashboard") PopulateDashboard();
+        else if (PageNames[index] == "Activity") PopulateActivity();
     }
+
+    private static int PageIndex(string name) => Array.IndexOf(PageNames, name);
 
     private void SetNavigation()
     {

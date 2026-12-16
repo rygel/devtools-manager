@@ -1,5 +1,6 @@
 using DevTools.Core.Model;
 using DevTools.Providers;
+using DevTools.Store;
 
 namespace DevTools.Desktop;
 
@@ -63,6 +64,16 @@ public sealed record NavItem(string Label, string Count) : IRow
 {
     public string Plain => Label;
 }
+
+public sealed record EnvironmentChoice(string Key, string Label, string Detail) : IRow
+{
+    public string Plain => Label + "\n" + Detail;
+    public override string ToString() => Label;
+}
+
+public sealed record ActivityAuditRow(AuditEntry Entry, string Plain) : IRow;
+
+public sealed record ActivityScanRow(ScanSummary Scan, string Plain) : IRow;
 
 /// <summary>Heads one tool's group on the Toolchains page. Never selectable.</summary>
 public sealed record ToolGroupHeader(ToolKind Tool, int Count, bool First = false) : IRow

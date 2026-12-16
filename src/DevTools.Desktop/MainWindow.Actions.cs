@@ -44,6 +44,9 @@ public sealed partial class MainWindow
         }).ToArray();
         PopulateDisk();
         _cleanupTargets.ItemsSource = Array.Empty<CleanupRow>();
+        RefreshEnvironmentChoices();
+        PopulateDashboard();
+        PopulateActivity();
         SetNavigation();
         ShowProject();
         ShowTool();
