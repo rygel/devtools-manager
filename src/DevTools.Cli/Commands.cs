@@ -1391,6 +1391,102 @@ internal static class Commands
         return result.Succeeded ? 0 : 1;
     }
 
+    // ---------------------------------------------------------------- clean-cache
+
+    public static int CleanCache(Args args)
+    {
+        var plan = CacheCleanup.Plan(new CacheCleanupContext());
+
+        if (args.Json && !args.Has("apply"))
+        {
+            JsonOut.Write(new
+            {
+                plan = plan.Token,
+                caches = plan.Entries.Select(entry => new
+                {
+                    tool = entry.Tool,
+                    label = entry.Label,
+                    path = entry.Path,
+                    present = entry.Present,
+                    safe = entry.Safe,
+                    sizeBytes = entry.SizeBytes,
+                    sizeStatus = entry.SizeStatus,
+                    action = entry.Action,
+                    runnable = entry.Runnable,
+                    manual = entry.IsManual,
+                    instruction = entry.Instruction,
+                    command = entry.FileName is null ? null : entry.DisplayCommand,
+                    safetyError = entry.SafetyError
+                })
+            });
+            return 0;
+        }
+
+        if (args.Json && args.Has("apply"))
+        {
+            if (!args.Has("yes"))
+                return Usage("Refusing to clean package caches without --yes.");
+            if (!string.Equals(args.Value("plan"), plan.Token, StringComparison.OrdinalIgnoreCase))
+                return Usage("The cache cleanup plan is missing or has changed. Review the current list and repeat with its --plan value.");
+            var applied = CacheCleanupExecution.Apply(Store(), true, plan.Token);
+            JsonOut.Write(applied);
+            return applied.Succeeded ? 0 : 1;
+        }
+
+        Out.Line();
+        Out.Line("  " + Out.BoldText("package caches") + "  " + Out.DimText("(opt-in; never touched by devtools prune)"));
+        Out.Line("  plan " + plan.Token);
+        Out.Line();
+        foreach (var entry in plan.Entries)
+        {
+            Out.Line("    " + Out.DimText("•") + " " + entry.Label + " " + Out.DimText("(" + entry.Tool + ")") + "  " + entry.Path);
+            var size = entry.SizeBytes is null
+                ? "size unavailable (" + entry.SizeStatus + ")"
+                : HumanBytes.Format(entry.SizeBytes);
+            var action = entry.Action == CacheCleanupAction.Refused
+                ? "refused: " + (entry.SafetyError ?? entry.Instruction)
+                : !entry.Present
+                    ? "not present"
+                    : entry.Action switch
+                    {
+                        CacheCleanupAction.Command => "run: " + entry.DisplayCommand,
+                        CacheCleanupAction.Trash => "move to trash: " + entry.Path,
+                        CacheCleanupAction.Manual => "manual: " + entry.Instruction,
+                        _ => "refused"
+                    };
+            Out.Line("      " + size + "  ·  " + action);
+        }
+        Out.Line();
+
+        if (!args.Has("apply"))
+        {
+            Out.Line(Out.DimText("  dry run — nothing was changed."));
+            Out.Line(Out.DimText("  Review the list, then repeat with --apply --yes --plan " + plan.Token));
+            return 0;
+        }
+
+        if (!args.Has("yes"))
+        {
+            Out.Line(Out.RedText("Refusing to clean package caches without --yes."));
+            return 2;
+        }
+
+        if (!string.Equals(args.Value("plan"), plan.Token, StringComparison.OrdinalIgnoreCase))
+        {
+            Out.Line(Out.RedText("The cache cleanup plan is missing or has changed. Review the current list and use its --plan value."));
+            return 2;
+        }
+
+        var run = CacheCleanupExecution.Apply(Store(), true, plan.Token);
+        foreach (var item in run.Items)
+        {
+            var outcome = item.Succeeded ? Out.GreenText(item.Outcome) : Out.RedText(item.Outcome);
+            Out.Line("    " + outcome + " " + item.Tool + " " + item.Path + "  " + item.Message);
+        }
+        if (run.Error is not null) Out.Line(Out.RedText(run.Error));
+        return run.Succeeded ? 0 : 1;
+    }
+
     // ---------------------------------------------------------------- disk
 
     public static int Disk(Args args)
@@ -2269,6 +2365,9 @@ internal static class Commands
         Out.Line("    devtools pin --tool <tool> --version <v> [PATH]   create or update one project's native pin file (dry run)");
         Out.Line("      --apply --yes --plan TOKEN  write the reviewed pin file");
         Out.Line("      supported: node · deno · python · jdk · ruby · dotnet · rust");
+        Out.Line("    devtools clean-cache        plan package cache cleanup (opt-in, off by default)");
+        Out.Line("      --json                      machine-readable plan and measured sizes");
+        Out.Line("      --apply --yes --plan TOKEN  run the reviewed cache steps (never part of prune)");
         Out.Line("    devtools migrate <tool>       rewrite version pins across projects");
         Out.Line("      --to 24 [--from 18] [--diff] [--apply --yes]");
         Out.Line("      --include-ranges            also rewrite engines/requires ranges");
