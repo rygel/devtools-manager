@@ -2066,9 +2066,6 @@ internal static class Commands
 
     // ---------------------------------------------------------------- sync
 
-    private sealed record SyncItemResult(string Kind, string Tool, string Version, string Outcome, string Message, string? Path = null);
-
-    private sealed record SyncApplyResult(bool Succeeded, IReadOnlyList<SyncItemResult> Items, string? Error = null, string? BackupDirectory = null);
 
     /// <summary>
     /// Compares an exported lockfile with the current index. --check never writes and exits 1 on drift.
@@ -2092,10 +2089,7 @@ internal static class Commands
                 return 2;
             }
 
-            var store = Store();
-            using var operationLock = store.TryAcquireScanLock();
-            if (operationLock is null) return Usage("Another operation is using this index.");
-            return SyncApply(store, lockfilePath, args);
+            return SyncApply(Store(), lockfilePath, args);
         }
 
         var readStore = new SqliteStore(PlatformPaths.ApplicationData, createDirectory: false);
@@ -2145,32 +2139,30 @@ internal static class Commands
 
     private static int SyncApply(SqliteStore store, string lockfilePath, Args args)
     {
-        var snapshot = store.Load();
-        if (snapshot is null) return RequireScan();
         if (!TryReadSyncLockfile(lockfilePath, out var lockfile)) return 2;
 
-        var plan = SyncPlanner.Build(snapshot, lockfile);
-        if (!string.Equals(args.Value("plan"), plan.Token, StringComparison.OrdinalIgnoreCase))
-            return Usage("The sync plan is missing or has changed. Review it again and provide --apply --yes --plan TOKEN.");
-
-        if (plan.IsEmpty)
+        var result = SyncExecution.Apply(store, lockfile, args.Value("plan"));
+        var token = args.Value("plan") ?? "";
+        if (result.Succeeded && result.Items.Count == 0)
         {
             if (args.Json)
-                JsonOut.Write(new { plan = plan.Token, success = true, error = (string?)null, items = Array.Empty<object>(), backupDirectory = (string?)null });
+                JsonOut.Write(new { plan = token, success = true, error = (string?)null, items = Array.Empty<object>(), backupDirectory = (string?)null });
             else
             {
                 Out.Line(Out.GreenText("  Nothing to install or migrate."));
-                Out.Line(Out.DimText("  plan " + plan.Token));
+                Out.Line(Out.DimText("  plan " + token));
             }
             return 0;
         }
 
-        var result = ExecuteSyncPlan(store, plan);
+        if (!result.Succeeded && result.Items.Count == 0)
+            return Usage(result.Error ?? "The sync plan could not be applied.");
+
         if (args.Json)
         {
             JsonOut.Write(new
             {
-                plan = plan.Token,
+                plan = token,
                 success = result.Succeeded,
                 error = result.Error,
                 items = result.Items.Select(item => new { item.Kind, item.Tool, item.Version, item.Outcome, item.Message, item.Path }),
@@ -2199,61 +2191,6 @@ internal static class Commands
             Out.Line(Out.DimText("  Run devtools scan to refresh the index."));
 
         return result.Succeeded ? 0 : 1;
-    }
-
-    private static SyncApplyResult ExecuteSyncPlan(SqliteStore store, SyncPlan plan)
-    {
-        var results = new List<SyncItemResult>();
-        var planId = plan.Token;
-        var backupRoot = Path.Combine(store.Root, "backups");
-        var backupDirectory = Path.Combine(backupRoot, planId);
-        var migrated = false;
-
-        foreach (var step in plan.InstallSteps)
-        {
-            if (step.Manual)
-            {
-                results.Add(new("install", step.Tool, step.Version, "manual", step.Hint ?? step.Description));
-                continue;
-            }
-
-            var target = step.Tool + "@" + step.Version;
-            if (!store.AppendAudit(new AuditEntry { PlanId = planId, Action = "install", Target = target, Detail = step.Display, Outcome = "started" }))
-                return new SyncApplyResult(false, results, "Audit log unavailable; no further commands were run.");
-
-            var execution = InstallExecutor.Execute(step, TimeSpan.FromMinutes(10));
-            var message = execution.Succeeded ? "Installed; rescan to refresh inventory." : execution.Error ?? execution.Combined.Trim();
-            results.Add(new("install", step.Tool, step.Version, execution.Succeeded ? "ok" : "failed", message));
-
-            if (!store.AppendAudit(new AuditEntry { PlanId = planId, Action = "install", Target = target, Detail = step.Display,
-                    Outcome = execution.Succeeded ? "ok" : "failed", Reversible = false }))
-                return new SyncApplyResult(false, results, "A command ran, but its final audit entry could not be written.");
-
-            if (!execution.Succeeded) return new SyncApplyResult(false, results, "Installation stopped after a failed command.");
-        }
-
-        foreach (var projectEdit in plan.ProjectEdits)
-        {
-            var edit = projectEdit.Edit;
-            if (!store.AppendAudit(new AuditEntry { PlanId = planId, Action = "migrate", Target = edit.FullPath, Detail = edit.Change, Outcome = "started" }))
-                return new SyncApplyResult(false, results, "Audit log unavailable; no further files were changed.",
-                    migrated ? backupDirectory : null);
-
-            migrated = true;
-            var (ok, message) = MigrationExecutor.Apply(edit, backupRoot, planId);
-            results.Add(new("migrate", ToolKinds.Display(projectEdit.Tool), projectEdit.Target,
-                ok ? "ok" : "failed", message, edit.FullPath));
-
-            if (!store.AppendAudit(new AuditEntry { PlanId = planId, Action = "migrate", Target = edit.FullPath, Detail = edit.Change,
-                    Outcome = ok ? "ok" : "failed: " + message, Reversible = true }))
-                return new SyncApplyResult(false, results, "A migration result could not be recorded; no further files were changed.", backupDirectory);
-
-            if (!ok) return new SyncApplyResult(false, results, "Migration stopped after a failed edit.", backupDirectory);
-        }
-
-        var failed = results.Any(item => item.Outcome == "failed");
-        return new SyncApplyResult(!failed, results, failed ? "Sync stopped after a failed step." : null,
-            migrated ? backupDirectory : null);
     }
 
     private static object SyncPlanJson(string lockfilePath, SyncPlan plan) => new
@@ -2416,8 +2353,6 @@ internal static class Commands
 
     // ---------------------------------------------------------------- pin
 
-    private sealed record PinItemResult(string Path, bool Succeeded, bool Created, string Message);
-    private sealed record PinApplyResult(bool Succeeded, IReadOnlyList<PinItemResult> Items, string? Error, string? BackupDirectory);
 
     public static int Pin(Args args)
     {
@@ -2450,7 +2385,7 @@ internal static class Commands
         if (snapshot is null) return RequireScan();
 
         var requestedPath = args.Positional.Count == 0 ? null : args.Positional[0];
-        var project = FindPinProject(snapshot, requestedPath, out var lookupError);
+        var project = PinPlanner.FindProject(snapshot, requestedPath, out var lookupError);
         if (project is null)
         {
             if (args.Json) JsonOut.Write(new { refused = true, error = lookupError });
@@ -2492,7 +2427,7 @@ internal static class Commands
         {
             if (!args.Has("yes") || !string.Equals(args.Value("plan"), plan.Fingerprint, StringComparison.OrdinalIgnoreCase))
                 return Usage("Review the pin plan and provide --apply --yes --plan TOKEN.");
-            var applied = ApplyPin(store, tool, target, requestedPath, plan.Fingerprint);
+            var applied = PinExecution.Apply(store, tool, target, requestedPath, plan.Fingerprint);
             JsonOut.Write(applied);
             return applied.Succeeded ? 0 : 1;
         }
@@ -2546,7 +2481,7 @@ internal static class Commands
         if (!string.Equals(args.Value("plan"), plan.Fingerprint, StringComparison.OrdinalIgnoreCase))
             return Usage("The pin plan is missing or has changed. Review it again and provide --plan TOKEN.");
 
-        var result = ApplyPin(store, tool, target, requestedPath, plan.Fingerprint);
+        var result = PinExecution.Apply(store, tool, target, requestedPath, plan.Fingerprint);
         foreach (var item in result.Items)
             Out.Line("  " + (item.Succeeded ? Out.GreenText("✎ ") : Out.RedText("✘ ")) + item.Path + "  " + item.Message);
         if (result.Error is not null) Out.Line(Out.RedText(result.Error));
@@ -2555,129 +2490,6 @@ internal static class Commands
         else if (result.Succeeded)
             Out.Line(Out.DimText("  rescan to refresh the index"));
         return result.Succeeded ? 0 : 1;
-    }
-
-    private static PinApplyResult ApplyPin(SqliteStore store, ToolKind tool, string target, string? requestedPath, string fingerprint)
-    {
-        using var operationLock = store.TryAcquireScanLock();
-        if (operationLock is null) return new(false, [], "Another operation is using this index.", null);
-
-        var snapshot = store.Load();
-        if (snapshot is null) return new(false, [], "The index is unavailable.", null);
-
-        var project = FindPinProject(snapshot, requestedPath, out var lookupError);
-        if (project is null) return new(false, [], lookupError, null);
-
-        var plan = PinPlanner.Plan(project, tool, target);
-        if (plan.IsRefused) return new(false, [], plan.Error, null);
-        if (!string.Equals(plan.Fingerprint, fingerprint, StringComparison.OrdinalIgnoreCase))
-            return new(false, [], "The pin plan changed. Review it again.", null);
-        if (plan.IsUnchanged || plan.Edit is null)
-            return new(true, [], null, null);
-
-        var edit = plan.Edit;
-        var planId = Guid.NewGuid().ToString("N");
-        var backupRoot = Path.Combine(store.Root, "backups");
-        var detail = edit.CreatesFile ? edit.Change : $"{edit.RelativePath}: {edit.Change}";
-
-        if (!store.AppendAudit(new AuditEntry { PlanId = planId, Action = "pin", Target = edit.FullPath, Detail = detail, Outcome = "started" }))
-            return new(false, [], "Audit log unavailable; no files were changed.", null);
-
-        var (ok, message) = MigrationExecutor.Apply(edit, backupRoot, planId);
-        if (!ok)
-        {
-            store.AppendAudit(new AuditEntry { PlanId = planId, Action = "pin", Target = edit.FullPath, Detail = detail, Outcome = "failed: " + message, Reversible = true });
-            return new(false, [new(edit.FullPath, false, edit.CreatesFile, message)], "Pin stopped after a failed edit.", null);
-        }
-
-        var outcome = edit.CreatesFile ? "created" : "ok";
-        if (!store.AppendAudit(new AuditEntry { PlanId = planId, Action = "pin", Target = edit.FullPath, Detail = detail, Outcome = outcome, Reversible = true }))
-            return new(false, [new(edit.FullPath, true, edit.CreatesFile, message)], "The pin was written, but its result could not be recorded.", edit.CreatesFile ? null : Path.Combine(backupRoot, planId));
-
-        return new(true, [new(edit.FullPath, true, edit.CreatesFile, message)], null, edit.CreatesFile ? null : Path.Combine(backupRoot, planId));
-    }
-
-    private static ProjectRecord? FindPinProject(IndexSnapshot snapshot, string? requestedPath, out string error)
-    {
-        error = "";
-        string targetPath;
-        try
-        {
-            targetPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(
-                requestedPath is null ? Environment.CurrentDirectory : PlatformPaths.Expand(requestedPath)));
-        }
-        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
-        {
-            error = "The path is invalid.";
-            return null;
-        }
-
-        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        ProjectRecord? project = null;
-
-        foreach (var candidate in snapshot.Projects)
-        {
-            if (string.IsNullOrWhiteSpace(candidate.Path)) continue;
-
-            string candidatePath;
-            try { candidatePath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(candidate.Path)); }
-            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { continue; }
-
-            var candidateReal = candidatePath;
-            if (!string.IsNullOrWhiteSpace(candidate.RealPath))
-            {
-                try { candidateReal = Path.TrimEndingDirectorySeparator(Path.GetFullPath(candidate.RealPath)); }
-                catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { /* fall back to indexed path */ }
-            }
-
-            if (!string.Equals(targetPath, candidatePath, comparison) && !string.Equals(targetPath, candidateReal, comparison)) continue;
-            project = candidate;
-            break;
-        }
-
-        if (project is null && requestedPath is null) project = FindEnclosingProject(snapshot, targetPath, comparison);
-
-        if (project is null)
-        {
-            error = $"No indexed project at {targetPath}. Run `devtools scan` or check the path.";
-            return null;
-        }
-
-        if (project.Stale)
-        {
-            error = $"The indexed project at {project.Path} is stale; rescan before pinning.";
-            return null;
-        }
-
-        if (project.State != ProjectState.Active)
-        {
-            error = $"The project at {project.Path} is ignored; unignore it before pinning.";
-            return null;
-        }
-
-        return project;
-    }
-
-    private static ProjectRecord? FindEnclosingProject(IndexSnapshot snapshot, string targetPath, StringComparison comparison)
-    {
-        ProjectRecord? best = null;
-        var bestLength = -1;
-
-        foreach (var candidate in snapshot.Projects)
-        {
-            if (string.IsNullOrWhiteSpace(candidate.Path)) continue;
-
-            string path;
-            try { path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(candidate.Path)); }
-            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { continue; }
-
-            var prefix = path.EndsWith(Path.DirectorySeparatorChar) ? path : path + Path.DirectorySeparatorChar;
-            if (!targetPath.StartsWith(prefix, comparison) || path.Length <= bestLength) continue;
-            best = candidate;
-            bestLength = path.Length;
-        }
-
-        return best;
     }
 
     private static string[] DisplayLines(string content)

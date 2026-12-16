@@ -61,8 +61,7 @@ public sealed class MigrationPlan
     {
         get
         {
-            using var buffer = new MemoryStream();
-            using (var writer = new BinaryWriter(buffer, Encoding.UTF8, leaveOpen: true))
+            return PlanToken.Compute(writer =>
             {
                 writer.Write((int)Tool);
                 writer.Write(Target);
@@ -73,8 +72,7 @@ public sealed class MigrationPlan
                     writer.Write(edit.After);
                 }
                 foreach (var skipped in Skipped.Order(StringComparer.Ordinal)) writer.Write(skipped);
-            }
-            return Convert.ToHexString(SHA256.HashData(buffer.ToArray()))[..16];
+            });
         }
     }
 }

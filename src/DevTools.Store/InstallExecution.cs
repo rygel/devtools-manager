@@ -5,38 +5,51 @@ namespace DevTools.Store;
 public sealed record InstallItemResult(string Tool, string Version, string Outcome, string Message);
 public sealed record InstallResult(bool Succeeded, IReadOnlyList<InstallItemResult> Items, string? Error = null);
 
-/// <summary>Rechecks an approved installation plan and records each executed step.</summary>
+/// <summary>Applies a reviewed installation plan through the <see cref="ActionExecutor"/>.</summary>
 public static class InstallExecution
 {
-    public static InstallResult Apply(SqliteStore store, string? tool, string? version, string fingerprint, CancellationToken cancellationToken = default)
+    public static InstallResult Apply(SqliteStore store, string? tool, string? version, string fingerprint,
+        CancellationToken cancellationToken = default, ActionPorts? ports = null)
     {
-        using var operationLock = store.TryAcquireScanLock();
-        if (operationLock is null) return new(false, [], "Another operation is using this index.");
-        var snapshot = store.Load();
-        if (snapshot is null) return new(false, [], "The index is unavailable.");
-        var plan = InstallPlanner.Build(MachineView.Build(snapshot), tool, version);
-        if (!string.Equals(plan.Plan, fingerprint, StringComparison.OrdinalIgnoreCase))
-            return new(false, [], "The installation plan changed. Review it again.");
-        var results = new List<InstallItemResult>();
-        var planId = Guid.NewGuid().ToString("N")[..8];
-        foreach (var step in plan.Steps)
+        IReadOnlyList<PlannedStep> steps = [];
+        var run = ActionExecutor.Apply(store, new ActionRequest
         {
-            if (step.Manual)
+            Title = "installation",
+            Token = fingerprint,
+            Plan = snapshot =>
             {
-                results.Add(new(step.Tool, step.Version, "manual", step.Hint ?? step.Description));
-                continue;
+                if (snapshot is null) return ActionPlan.IndexUnavailable();
+                var plan = InstallPlanner.Build(MachineView.Build(snapshot), tool, version);
+                steps = plan.Steps;
+                return new ActionPlan { Token = plan.Plan, Steps = steps.Select(ToolchainSteps.Install).ToList() };
             }
-            var target = step.Tool + "@" + step.Version;
-            if (!store.AppendAudit(new AuditEntry { PlanId = planId, Action = "install", Target = target, Detail = step.Display, Outcome = "started" }))
-                return new(false, results, "Audit log unavailable; no further commands were run.");
-            var execution = InstallExecutor.Execute(step, TimeSpan.FromMinutes(10), cancellationToken: cancellationToken);
-            var message = execution.Succeeded ? "Installed; rescan to refresh inventory." : execution.Error ?? execution.Combined.Trim();
-            results.Add(new(step.Tool, step.Version, execution.Succeeded ? "ok" : "failed", message));
-            if (!store.AppendAudit(new AuditEntry { PlanId = planId, Action = "install", Target = target,
-                    Detail = step.Display, Outcome = execution.Succeeded ? "ok" : "failed", Reversible = false }))
-                return new(false, results, "A command ran, but its final audit entry could not be written.");
-            if (!execution.Succeeded) return new(false, results, "Installation stopped after a failed command.");
-        }
-        return new(results.All(item => item.Outcome == "ok"), results);
+        }, ports, cancellationToken);
+        return new(run.Succeeded, ToolchainSteps.Results(run, steps), run.Error);
     }
+}
+
+/// <summary>How toolchain install and update steps become Action Plan steps, and their results back.</summary>
+public static class ToolchainSteps
+{
+    public static ActionStep Install(PlannedStep step) => Command(step, "install", step.Tool + "@" + step.Version,
+        TimeSpan.FromMinutes(10), "Installed; rescan to refresh the inventory.");
+
+    public static ActionStep Update(PlannedStep step) => Command(step, "update", step.Tool + " " + step.Version,
+        TimeSpan.FromMinutes(15), "Updated; rescan to refresh the inventory.") with { Rollback = UpdateExecution.RollbackNote(step) };
+
+    public static IReadOnlyList<InstallItemResult> Results(ActionRun run, IReadOnlyList<PlannedStep> steps) =>
+        run.Items.Select((item, index) => new InstallItemResult(steps[index].Tool, steps[index].Version, item.Outcome, item.Message)).ToList();
+
+    private static ActionStep Command(PlannedStep step, string action, string target, TimeSpan timeout, string success) =>
+        step.Manual || step.FileName is null
+            ? new RecordStep
+            {
+                Action = action, Target = target, Detail = step.Display,
+                Outcome = ActionOutcomes.Manual, Message = step.Hint ?? step.Description
+            }
+            : new CommandStep
+            {
+                Action = action, Target = target, Detail = step.Display,
+                FileName = step.FileName, Arguments = step.Arguments, Timeout = timeout, SuccessMessage = success
+            };
 }

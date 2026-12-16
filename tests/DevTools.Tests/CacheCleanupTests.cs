@@ -165,13 +165,7 @@ public sealed class CacheCleanupTests
 
         var runner = new RecordingRunner();
         var trash = new RecordingTrash();
-        var audit = new List<(string Action, string Target, string Detail, string Outcome, bool Reversible)>();
-        var result = CacheCleanup.Apply(plan.Token, context, runner, trash,
-            (action, target, detail, outcome, reversible) =>
-            {
-                audit.Add((action, target, detail, outcome, reversible));
-                return true;
-            });
+        var (result, audit) = ApplyCache(plan.Token, context, runner, trash);
 
         Assert.False(result.Succeeded);
         Assert.Equal(["npm"], runner.Calls.Select(call => call.File).ToArray());
@@ -197,35 +191,28 @@ public sealed class CacheCleanupTests
             var plan = CacheCleanup.Plan(context);
             var runner = new RecordingRunner();
             var trash = new RecordingTrash();
-            var audit = new List<(string Action, string Target, string Detail, string Outcome, bool Reversible)>();
 
-            CacheAuditWriter writer = (action, target, detail, outcome, reversible) =>
-            {
-                audit.Add((action, target, detail, outcome, reversible));
-                return true;
-            };
-
-            var missing = CacheCleanup.Apply(null, context, runner, trash, writer);
+            var (missing, missingAudit) = ApplyCache(null, context, runner, trash);
             Assert.False(missing.Succeeded);
             Assert.Contains("plan", missing.Error ?? "", StringComparison.OrdinalIgnoreCase);
             Assert.Empty(runner.Calls);
             Assert.Empty(trash.Moved);
-            Assert.Empty(audit);
+            Assert.Empty(missingAudit);
 
-            var wrong = CacheCleanup.Apply("0000000000000000", context, runner, trash, writer);
+            var (wrong, wrongAudit) = ApplyCache("0000000000000000", context, runner, trash);
             Assert.False(wrong.Succeeded);
             Assert.Contains("plan", wrong.Error ?? "", StringComparison.OrdinalIgnoreCase);
             Assert.Empty(runner.Calls);
             Assert.Empty(trash.Moved);
-            Assert.Empty(audit);
+            Assert.Empty(wrongAudit);
 
             File.WriteAllText(Path.Combine(npmCache, "two"), "more-data");
-            var changed = CacheCleanup.Apply(plan.Token, context, runner, trash, writer);
+            var (changed, changedAudit) = ApplyCache(plan.Token, context, runner, trash);
             Assert.False(changed.Succeeded);
             Assert.Contains("changed", changed.Error ?? "", StringComparison.OrdinalIgnoreCase);
             Assert.Empty(runner.Calls);
             Assert.Empty(trash.Moved);
-            Assert.Empty(audit);
+            Assert.Empty(changedAudit);
             Assert.True(File.Exists(Path.Combine(npmCache, "two")));
         }
         finally
@@ -333,14 +320,8 @@ public sealed class CacheCleanupTests
             var plan = CacheCleanup.Plan(context);
             var runner = new RecordingRunner();
             var trash = new RecordingTrash();
-            var audit = new List<(string Action, string Target, string Detail, string Outcome, bool Reversible)>();
 
-            var result = CacheCleanup.Apply(plan.Token, context, runner, trash,
-                (action, target, detail, outcome, reversible) =>
-                {
-                    audit.Add((action, target, detail, outcome, reversible));
-                    return true;
-                });
+            var (result, audit) = ApplyCache(plan.Token, context, runner, trash);
 
             Assert.True(result.Succeeded, result.Error);
             Assert.Equal(["npm", "pnpm", "go"], runner.Calls.Select(call => call.File).ToArray());
@@ -349,12 +330,12 @@ public sealed class CacheCleanupTests
             Assert.Equal(["clean", "-modcache"], runner.Calls[2].Arguments);
             Assert.Equal([mavenRepo], trash.Moved);
 
-            Assert.Equal("cache-clean-plan", audit[0].Action);
+            Assert.Equal("cache-clean", audit[0].Action);
             Assert.Equal("started", audit[0].Outcome);
             Assert.Contains(audit, item => item.Target == npmCache && item.Outcome == "started");
-            Assert.Contains(audit, item => item.Target == npmCache && item.Outcome == "completed");
-            Assert.Contains(audit, item => item.Target == pnpmStore && item.Outcome == "completed");
-            Assert.Contains(audit, item => item.Target == goCache && item.Outcome == "completed");
+            Assert.Contains(audit, item => item.Target == npmCache && item.Outcome == "ok");
+            Assert.Contains(audit, item => item.Target == pnpmStore && item.Outcome == "ok");
+            Assert.Contains(audit, item => item.Target == goCache && item.Outcome == "ok");
             Assert.Contains(audit, item => item.Target == mavenRepo && item.Outcome == "trashed" && item.Reversible);
             Assert.All(plan.Entries, entry =>
                 Assert.Contains(audit, item => item.Action == "cache-clean" && item.Target == entry.Path));
@@ -385,14 +366,8 @@ public sealed class CacheCleanupTests
                     ? new ProcessResult { ExitCode = 1, StdErr = "prune failed" }
                     : new ProcessResult { ExitCode = 0, StdOut = "ok" }
             };
-            var audit = new List<(string Action, string Target, string Detail, string Outcome, bool Reversible)>();
 
-            var result = CacheCleanup.Apply(plan.Token, context, runner, new RecordingTrash(),
-                (action, target, detail, outcome, reversible) =>
-                {
-                    audit.Add((action, target, detail, outcome, reversible));
-                    return true;
-                });
+            var (result, audit) = ApplyCache(plan.Token, context, runner, new RecordingTrash());
 
             Assert.False(result.Succeeded);
             var failed = Assert.Single(result.Items, item => item.Tool == "pnpm");
@@ -424,14 +399,8 @@ public sealed class CacheCleanupTests
             var plan = CacheCleanup.Plan(context);
             var runner = new RecordingRunner();
             var trash = new RecordingTrash();
-            var audit = new List<(string Action, string Target, string Detail, string Outcome, bool Reversible)>();
 
-            var result = CacheCleanup.Apply(plan.Token, context, runner, trash,
-                (action, target, detail, outcome, reversible) =>
-                {
-                    audit.Add((action, target, detail, outcome, reversible));
-                    return true;
-                });
+            var (result, audit) = ApplyCache(plan.Token, context, runner, trash);
 
             Assert.True(result.Succeeded, result.Error);
             Assert.Equal(["npm"], runner.Calls.Select(call => call.File).ToArray());
@@ -464,27 +433,28 @@ public sealed class CacheCleanupTests
             var runner = new RecordingRunner();
             var trash = new RecordingTrash();
 
-            var unconfirmed = CacheCleanupExecution.Apply(store, false, plan.Token, context, runner, trash);
+            var unconfirmed = CacheCleanupExecution.Apply(store, false, plan.Token, context, Ports(runner, trash));
             Assert.False(unconfirmed.Succeeded);
             Assert.Contains("--yes", unconfirmed.Error ?? "", StringComparison.Ordinal);
             Assert.Empty(trash.Moved);
             Assert.Empty(store.ReadAudit());
 
-            var wrongToken = CacheCleanupExecution.Apply(store, true, "0000000000000000", context, runner, trash);
+            var wrongToken = CacheCleanupExecution.Apply(store, true, "0000000000000000", context, Ports(runner, trash));
             Assert.False(wrongToken.Succeeded);
             Assert.Contains("plan", wrongToken.Error ?? "", StringComparison.OrdinalIgnoreCase);
             Assert.Empty(trash.Moved);
             Assert.Empty(store.ReadAudit());
 
-            var applied = CacheCleanupExecution.Apply(store, true, plan.Token, context, runner, trash);
+            var applied = CacheCleanupExecution.Apply(store, true, plan.Token, context, Ports(runner, trash));
             Assert.True(applied.Succeeded, applied.Error);
             Assert.Equal([mavenRepo], trash.Moved);
             var audit = store.ReadAudit();
-            Assert.Contains(audit, entry => entry.Action == "cache-clean-plan" && entry.Outcome == "started" && entry.PlanId == plan.Token);
+            var planId = Assert.Single(audit.Select(entry => entry.PlanId).Distinct());
+            Assert.False(string.IsNullOrWhiteSpace(planId));
             Assert.Contains(audit, entry => entry.Action == "cache-clean" && entry.Target == mavenRepo &&
-                                           entry.Outcome == "trashed" && entry.Reversible && entry.PlanId == plan.Token);
+                                           entry.Outcome == "trashed" && entry.Reversible);
             Assert.All(plan.Entries, entry =>
-                Assert.Contains(audit, item => item.Action == "cache-clean" && item.Target == entry.Path && item.PlanId == plan.Token));
+                Assert.Contains(audit, item => item.Action == "cache-clean" && item.Target == entry.Path));
         }
         finally
         {
@@ -534,8 +504,7 @@ public sealed class CacheCleanupTests
             XdgCacheHome = "",
             XdgDataHome = "",
             EnvironmentVariable = _ => null,
-            TrashAvailable = trashAvailable,
-            ResolveCommand = (file, arguments) => (file, arguments)
+            TrashAvailable = trashAvailable
         };
     }
 
@@ -551,8 +520,7 @@ public sealed class CacheCleanupTests
             XdgDataHome = "",
             EnvironmentVariable = _ => null,
             FileSystem = fs,
-            TrashAvailable = trashAvailable,
-            ResolveCommand = (file, arguments) => (file, arguments)
+            TrashAvailable = trashAvailable
         };
     }
 
@@ -629,10 +597,41 @@ public sealed class CacheCleanupTests
         }
     }
 
-    private sealed class RecordingTrash : ICacheTrash
+    private sealed class RecordingTrash : ITrash
     {
         public List<string> Moved { get; } = [];
 
+        public bool Available => true;
+
         public void Move(string path) => Moved.Add(path);
+
+        public TrashLookupResult Find(string originalPath, DateTimeOffset trashedAt) =>
+            TrashLookupResult.NotFound("not recorded");
+
+        public string Restore(TrashLookupResult lookup, string originalPath) =>
+            throw new IOException("not recorded");
+    }
+
+    private static ActionPorts Ports(IProcessRunner runner, ITrash trash) => new() { Runner = runner, Trash = trash };
+
+    /// <summary>Applies through the store-backed executor in a throwaway store and returns its audit trail.</summary>
+    private static (CacheCleanupResult Result, List<(string Action, string Target, string Detail, string Outcome, bool Reversible)> Audit)
+        ApplyCache(string? token, CacheCleanupContext context, IProcessRunner runner, ITrash trash)
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "devtools-tests", Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new SqliteStore(directory);
+            var result = CacheCleanupExecution.Apply(store, true, token, context, Ports(runner, trash));
+            var audit = store.ReadAudit()
+                .Select(entry => (entry.Action, entry.Target, entry.Detail ?? "", entry.Outcome, entry.Reversible))
+                .ToList();
+            return (result, audit);
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            if (Directory.Exists(directory)) Directory.Delete(directory, true);
+        }
     }
 }

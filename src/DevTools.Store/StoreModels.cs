@@ -63,6 +63,9 @@ public sealed class AuditEntry
     public string Outcome { get; set; } = "planned";
     public bool Reversible { get; set; }
 
+    /// <summary>On a step's final entry: what happened, in words (the command output summary, the error, the restore result).</summary>
+    public string? Message { get; set; }
+
     /// <summary>For updates: the installed versions and paths before the command ran, and how to get back to them.</summary>
     public string? Rollback { get; set; }
 }

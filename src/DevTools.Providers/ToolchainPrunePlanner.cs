@@ -214,8 +214,7 @@ public static class ToolchainPrunePlanner
 
     public static string Fingerprint(IEnumerable<ToolchainPruneStep> steps)
     {
-        using var buffer = new MemoryStream();
-        using (var writer = new BinaryWriter(buffer, Encoding.UTF8, leaveOpen: true))
+        return PlanToken.Compute(writer =>
         {
             foreach (var step in steps
                          .OrderBy(s => s.Tool, StringComparer.Ordinal)
@@ -240,9 +239,7 @@ public static class ToolchainPrunePlanner
                 writer.Write(step.ReinstallCommand ?? "");
                 writer.Write(step.Rollback);
             }
-        }
-
-        return Convert.ToHexString(SHA256.HashData(buffer.ToArray()))[..16];
+        });
     }
 
     private static ToolchainPruneStep StepFor(Toolchain toolchain)

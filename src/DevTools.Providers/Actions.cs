@@ -273,8 +273,7 @@ public static class InstallPlanner
 
     public static string Fingerprint(IEnumerable<PlannedStep> steps)
     {
-        using var buffer = new MemoryStream();
-        using (var writer = new BinaryWriter(buffer, Encoding.UTF8, leaveOpen: true))
+        return PlanToken.Compute(writer =>
         {
             foreach (var step in steps.OrderBy(s => s.Tool, StringComparer.Ordinal).ThenBy(s => s.Version, StringComparer.Ordinal))
             {
@@ -290,8 +289,7 @@ public static class InstallPlanner
                 writer.Write(step.Projects.Count);
                 foreach (var project in step.Projects.Order(StringComparer.Ordinal)) writer.Write(project);
             }
-        }
-        return Convert.ToHexString(SHA256.HashData(buffer.ToArray()))[..16];
+        });
     }
 
     internal static PlannedStep BuildStep(MissingToolchain missing, string manager, PluginCatalog? plugins = null)
@@ -589,22 +587,23 @@ public static class InstallPlanner
     }
 }
 
-/// <summary>Executes a planned step. Only ever called behind an explicit confirmation.</summary>
-public static class InstallExecutor
+/// <summary>
+/// The process runner every Action Plan command uses. It resolves the command on PATH first:
+/// npm, corepack and pnpm are .cmd shims on Windows, which CreateProcess cannot start by bare name.
+/// A command that is not found is passed through unchanged so the failure names it.
+/// </summary>
+public sealed class ShimResolvingRunner(IProcessRunner inner) : IProcessRunner
 {
-    public static ProcessResult Execute(PlannedStep step, TimeSpan timeout, IProcessRunner? runner = null, CancellationToken cancellationToken = default)
-    {
-        if (step.Manual || step.FileName is null)
-            return new ProcessResult { ExitCode = -1, Error = "manual step" };
+    public static ShimResolvingRunner Shared { get; } = new(ProcessRunner.Shared);
 
-        var (file, arguments) = Resolve(step.FileName, step.Arguments);
-        return (runner ?? ProcessRunner.Shared).Run(file, arguments, timeout, cancellationToken: cancellationToken);
+    public ProcessResult Run(string fileName, IReadOnlyList<string> arguments, TimeSpan timeout,
+        string? workingDirectory = null, IReadOnlyDictionary<string, string>? environment = null,
+        Encoding? outputEncoding = null, CancellationToken cancellationToken = default)
+    {
+        var (file, resolved) = Resolve(fileName, arguments);
+        return inner.Run(file, resolved, timeout, workingDirectory, environment, outputEncoding, cancellationToken);
     }
 
-    /// <summary>
-    /// npm, corepack and pnpm are .cmd shims on Windows, which CreateProcess cannot start by bare name.
-    /// A command that is not found is passed through unchanged so the failure names it.
-    /// </summary>
     internal static (string File, IReadOnlyList<string> Arguments) Resolve(string file, IReadOnlyList<string> arguments)
     {
         var path = PathSolver.Which(file);

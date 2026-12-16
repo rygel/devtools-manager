@@ -153,18 +153,15 @@ public static class ArtifactCleanup
 
     public static bool IsKnownName(string name) => Names.Contains(name, OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
 
-    public static string Fingerprint(IEnumerable<ArtifactTarget> targets)
+    public static string Fingerprint(IEnumerable<ArtifactTarget> targets) => PlanToken.Compute(writer =>
     {
-        using var buffer = new MemoryStream();
-        using (var writer = new BinaryWriter(buffer, Encoding.UTF8, leaveOpen: true))
-            foreach (var target in targets.OrderBy(t => t.Directory, StringComparer.Ordinal))
-            {
-                writer.Write(target.Directory);
-                writer.Write(target.CreatedUtc.Ticks);
-                writer.Write(target.ModifiedUtc.Ticks);
-            }
-        return Convert.ToHexString(SHA256.HashData(buffer.ToArray()))[..16];
-    }
+        foreach (var target in targets.OrderBy(t => t.Directory, StringComparer.Ordinal))
+        {
+            writer.Write(target.Directory);
+            writer.Write(target.CreatedUtc.Ticks);
+            writer.Write(target.ModifiedUtc.Ticks);
+        }
+    });
 
     public static bool HasUnsafePath(string path)
     {

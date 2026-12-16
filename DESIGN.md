@@ -876,6 +876,16 @@ enum Step {
 }
 ```
 
+**As built.** `DevTools.Store/ActionPlan.cs` holds the typed steps (`CommandStep`, `EditFileStep`,
+`TrashStep`, `RestoreBackupStep`, `RemoveCreatedFileStep`, `RestoreTrashStep`, and `RecordStep`
+for outcomes that are only recorded). `ActionExecutor.Apply` is the one place that enforces the
+order every mutation follows: take the index lock, rebuild the plan from the saved index, refuse
+without confirmation or when the plan token differs, write a `started` audit entry before each
+step and its outcome after it, and stop when the audit log cannot be written. Each feature
+(install, update, migrate, pin, sync, global default, cleanup, cache clean, prune, undo) only
+builds its plan and maps the run to its own result type. Processes and the trash are reached
+through the `ActionPorts` (`IProcessRunner`, `ITrash`), so tests replace them with fakes.
+
 ### 10.2 Action catalogue (v1.1)
 
 | Action | Step kind | Safety |

@@ -84,14 +84,6 @@ public sealed record UndoPlanSummary(
     bool Undoable,
     string Summary);
 
-/// <summary>Inputs to undo planning and execution. Tests inject a fake trash service and command resolver.</summary>
-public sealed class UndoContext
-{
-    public IUndoTrash? Trash { get; init; }
-
-    public Func<string, IReadOnlyList<string>, (string File, IReadOnlyList<string> Arguments)>? ResolveCommand { get; init; }
-}
-
 /// <summary>
 /// Builds a read-only undo plan from the audit log, the byte-exact backups under
 /// <c>&lt;store&gt;/backups/&lt;plan-id&gt;</c>, and the platform trash. Nothing is changed here.
@@ -103,7 +95,7 @@ public static class UndoPlanner
     private static StringComparison PathComparison =>
         OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
-    public static UndoPlan Plan(SqliteStore store, string? requestedPlanId, UndoContext? context = null)
+    public static UndoPlan Plan(SqliteStore store, string? requestedPlanId, ITrash? trash = null)
     {
         var planId = (requestedPlanId ?? "").Trim();
         if (planId.Length == 0)
@@ -114,7 +106,7 @@ public static class UndoPlanner
         if (error is not null)
             return new UndoPlan { PlanId = planId, Error = error };
 
-        context ??= new UndoContext();
+        trash ??= PlatformTrash.Shared;
         var snapshot = store.Load();
         var steps = new List<UndoStep>();
 
@@ -130,7 +122,7 @@ public static class UndoPlanner
                 case "prune":
                 case "cache-clean":
                     if (IsTrashed(entry))
-                        steps.Add(BuildTrashStep(entry, context));
+                        steps.Add(BuildTrashStep(entry, trash));
                     break;
                 case "install":
                     if (IsOk(entry))
@@ -234,8 +226,7 @@ public static class UndoPlanner
 
     internal static string Fingerprint(string planId, IReadOnlyList<UndoStep> steps)
     {
-        using var buffer = new MemoryStream();
-        using (var writer = new BinaryWriter(buffer, Encoding.UTF8, leaveOpen: true))
+        return PlanToken.Compute(writer =>
         {
             writer.Write(planId);
             writer.Write(steps.Count);
@@ -256,9 +247,7 @@ public static class UndoPlanner
                 writer.Write(step.ObservedState);
                 writer.Write(step.ForwardTimestamp.UtcTicks);
             }
-        }
-
-        return Convert.ToHexString(SHA256.HashData(buffer.ToArray()))[..16];
+        });
     }
 
     internal static bool IsSafeBackupPlanId(string planId) =>
@@ -410,7 +399,7 @@ public static class UndoPlanner
         if (backupPath is null)
             return Refused($"Refused: no byte-exact backup for {target} was found under {backupDirectory}.");
 
-        if (HasUnsafePathAllowMissing(target))
+        if (PathSafety.HasLinkAllowMissing(target))
             return Refused("Refused: the target path contains a symbolic link or is unavailable.", backupPath);
 
         if (!File.Exists(target))
@@ -491,7 +480,7 @@ public static class UndoPlanner
             ObservedState = outcome + "|" + message
         };
 
-        if (HasUnsafePathAllowMissing(target))
+        if (PathSafety.HasLinkAllowMissing(target))
         {
             steps.Add(Step(UndoStepKind.RemoveCreatedFile, "refused", "Refused: the target path contains a symbolic link or is unavailable."));
             return;
@@ -530,12 +519,11 @@ public static class UndoPlanner
         });
     }
 
-    private static UndoStep BuildTrashStep(AuditEntry entry, UndoContext context)
+    private static UndoStep BuildTrashStep(AuditEntry entry, ITrash trash)
     {
         var target = NormalizePath(entry.Target);
         var action = entry.Action.ToLowerInvariant();
         var description = $"{ActionLabel(entry.Action)} {entry.Target}";
-        var trash = context.Trash ?? PlatformUndoTrash.Shared;
 
         TrashLookupResult lookup;
         try
@@ -980,26 +968,4 @@ public static class UndoPlanner
     }
 
     private static bool PathExists(string path) => File.Exists(path) || Directory.Exists(path);
-
-    internal static bool HasUnsafePathAllowMissing(string path)
-    {
-        try
-        {
-            var current = Path.GetFullPath(path);
-            while (true)
-            {
-                FileAttributes? attributes = null;
-                try { attributes = File.GetAttributes(current); }
-                catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { }
-                if (attributes is { } value && (value & FileAttributes.ReparsePoint) != 0) return true;
-                var parent = Path.GetDirectoryName(current);
-                if (parent is null || parent == current) return false;
-                current = parent;
-            }
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or PathTooLongException)
-        {
-            return true;
-        }
-    }
 }

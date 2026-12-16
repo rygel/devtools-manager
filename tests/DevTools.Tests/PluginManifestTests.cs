@@ -474,7 +474,7 @@ public sealed class PluginManifestTests : IDisposable
         Assert.Contains("activate: mytool activate 7.2.1", step.Hint);
 
         var runner = new FakeRunner(_ => new ProcessResult { ExitCode = 0, StdOut = "installed" });
-        var result = InstallExecutor.Execute(step, TimeSpan.FromSeconds(5), runner);
+        var result = new ShimResolvingRunner(runner).Run(step.FileName!, step.Arguments, TimeSpan.FromSeconds(5));
         Assert.True(result.Succeeded);
         var call = Assert.Single(runner.Calls);
         Assert.Equal("mytool", call.FileName);

@@ -1,0 +1,33 @@
+# Glossary
+
+Domain terms from DESIGN.md §2 (Root, Project, Marker, Ecosystem, Tool, Toolchain, Requirement,
+Constraint, Resolution, Provider, Action) keep the meanings given there. This file adds the terms
+the code uses for carrying out actions.
+
+**Action Plan**: the list of steps one mutation would take, built from the saved index. The dry
+run prints it; `--apply` builds it again and runs it only if nothing changed. Code:
+`DevTools.Store.ActionPlan`.
+
+**Step**: one unit of an Action Plan: run a command, edit a file, move a path to the trash,
+restore a backup, remove a created file, restore a trashed path, or only record an outcome.
+Each step is audited on its own. Code: `ActionStep` and its subtypes.
+
+**Plan token**: a short hash of everything an Action Plan would do. The user reviews a dry run,
+then passes its token with `--plan`; a different token means the plan changed and the run is
+refused. Code: `DevTools.Providers.PlanToken`.
+
+**Plan id**: the id written on every audit entry of one run, and the id `devtools undo` takes.
+It is new for every run and is not the plan token.
+
+**Action executor**: the module that runs an Action Plan under the index lock, checks
+confirmation and the plan token, audits each step before and after it runs, and stops when the
+audit log cannot be written. Code: `DevTools.Store.ActionExecutor`.
+
+**Guard**: a check on one step, run just before the step. When it returns a reason, the step is
+recorded as refused and does not run (for example, a cleanup target that changed since the plan).
+
+**Ports**: the outside effects an action can have, passed in so tests can replace them: the
+process runner (`IProcessRunner`) and the trash (`ITrash`). Code: `ActionPorts`.
+
+**Trash**: the platform's recoverable deletion: the Recycle Bin on Windows, `~/.Trash` on macOS,
+`gio trash` on Linux. Code: `ITrash`, `PlatformTrash`.

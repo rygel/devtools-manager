@@ -1,6 +1,6 @@
 using DevTools.Core.Model;
 
-namespace DevTools.Desktop;
+namespace DevTools.Providers;
 
 /// <summary>
 /// What the toolchain detail page can offer for changing a manager's global default.
@@ -14,7 +14,16 @@ public sealed record GlobalDefaultPlan(
     IReadOnlyList<string> Arguments,
     string Display,
     string? Warning,
-    string? ManualHint);
+    string? ManualHint)
+{
+    /// <summary>The reviewed-plan token: the exact command the user saw.</summary>
+    public string Token => PlanToken.Compute(writer =>
+    {
+        writer.Write(FileName ?? "");
+        writer.Write(Arguments.Count);
+        foreach (var argument in Arguments) writer.Write(argument);
+    });
+}
 
 /// <summary>
 /// Manager-specific global-default commands. Repository evidence: docs/UPDATING.md records

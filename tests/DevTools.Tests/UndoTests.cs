@@ -111,7 +111,7 @@ public sealed class UndoTests
             Assert.Equal("24.1.0\n", File.ReadAllText(file));
             Assert.Contains(store.ReadAudit(), entry => entry.Action == "undo" && entry.Outcome == "refused" &&
                                                         entry.Target == file &&
-                                                        entry.Detail!.Contains("changed", StringComparison.OrdinalIgnoreCase));
+                                                        entry.Message!.Contains("changed", StringComparison.OrdinalIgnoreCase));
         }
         finally
         {
@@ -216,13 +216,13 @@ public sealed class UndoTests
             var fake = new FakeTrash();
             fake.Map(original, trashed);
             fake.Manual(manualOriginal, "Restore " + manualOriginal + " manually from the test trash.");
-            var context = new UndoContext { Trash = fake };
+            var ports = new ActionPorts { Trash = fake };
 
             var summaries = UndoPlanner.ListPlans(store);
             Assert.Contains(summaries, item => item.PlanId == "prune-token1234567890ab" && item.Undoable);
             Assert.Contains(summaries, item => item.PlanId == "cacheplan1234567" && item.Undoable);
 
-            var prunePlan = UndoPlanner.Plan(store, "prune-token1234567890ab", context);
+            var prunePlan = UndoPlanner.Plan(store, "prune-token1234567890ab", fake);
             Assert.Null(prunePlan.Error);
             var restore = Assert.Single(prunePlan.Steps);
             Assert.Equal(UndoStepKind.RestoreTrash, restore.Kind);
@@ -230,7 +230,7 @@ public sealed class UndoTests
             Assert.Equal(trashed, restore.TrashedPath);
 
             var restored = UndoExecution.Apply(store, "prune-token1234567890ab", confirmed: true, prunePlan.Token,
-                context: context);
+                ports: ports);
 
             Assert.True(restored.Succeeded, $"{restored.Error} | {string.Join("; ", restored.Items.Select(item => item.Outcome + ":" + item.Message))}");
             Assert.True(Directory.Exists(original));
@@ -239,7 +239,7 @@ public sealed class UndoTests
             Assert.Contains(store.ReadAudit(), entry => entry.Action == "undo" && entry.Outcome == "ok" &&
                                                         entry.Target == original);
 
-            var cachePlan = UndoPlanner.Plan(store, "cacheplan1234567", context);
+            var cachePlan = UndoPlanner.Plan(store, "cacheplan1234567", fake);
             Assert.Null(cachePlan.Error);
             var manual = Assert.Single(cachePlan.Steps);
             Assert.Equal(UndoStepKind.Manual, manual.Kind);
@@ -247,7 +247,7 @@ public sealed class UndoTests
             Assert.Contains("manually", manual.Instruction!, StringComparison.OrdinalIgnoreCase);
 
             var manualResult = UndoExecution.Apply(store, "cacheplan1234567", confirmed: true, cachePlan.Token,
-                context: context);
+                ports: ports);
 
             Assert.True(manualResult.Succeeded, manualResult.Error);
             var manualItem = Assert.Single(manualResult.Items);
@@ -289,8 +289,8 @@ public sealed class UndoTests
             Assert.Equal(["uninstall", "20.11.0"], runnable.Arguments);
 
             var runner = new RecordingRunner();
-            var context = new UndoContext { ResolveCommand = (file, arguments) => (file, arguments) };
-            var applied = UndoExecution.Apply(store, "inst00001", confirmed: true, installPlan.Token, runner, context);
+            var ports = new ActionPorts { Runner = runner };
+            var applied = UndoExecution.Apply(store, "inst00001", confirmed: true, installPlan.Token, ports);
 
             Assert.True(applied.Succeeded, applied.Error);
             var call = Assert.Single(runner.Calls);
@@ -303,7 +303,7 @@ public sealed class UndoTests
             var manualStep = Assert.Single(manualPlan.Steps);
             Assert.Equal(UndoStepKind.Manual, manualStep.Kind);
             Assert.Contains("volta uninstall node", manualStep.Instruction!);
-            var manualResult = UndoExecution.Apply(store, "inst00002", confirmed: true, manualPlan.Token, runner, context);
+            var manualResult = UndoExecution.Apply(store, "inst00002", confirmed: true, manualPlan.Token, ports);
             Assert.True(manualResult.Succeeded, manualResult.Error);
             Assert.Equal("manual", Assert.Single(manualResult.Items).Outcome);
             Assert.Single(runner.Calls);
@@ -331,8 +331,12 @@ public sealed class UndoTests
         }
     }
 
-    private sealed class FakeTrash : IUndoTrash
+    private sealed class FakeTrash : ITrash
     {
+        public bool Available => true;
+
+        public void Move(string path) => throw new IOException("The fake trash only restores.");
+
         private readonly Dictionary<string, string> _found = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, string> _manual = new(StringComparer.OrdinalIgnoreCase);
 
