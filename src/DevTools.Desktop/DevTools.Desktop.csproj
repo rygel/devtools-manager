@@ -3,7 +3,7 @@
     <OutputType>WinExe</OutputType>
     <RootNamespace>DevTools.Desktop</RootNamespace>
     <AssemblyName>DevTools.Desktop</AssemblyName>
-    <!-- Rendered from src/DevTools.Server/wwwroot/favicon.svg with ImageMagick (16, 32, 48, 256 px). Sets the .exe file icon. -->
+    <!-- Application icon rendered at 16, 32, 48 and 256 px. Sets the .exe file icon. -->
     <ApplicationIcon>app.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>

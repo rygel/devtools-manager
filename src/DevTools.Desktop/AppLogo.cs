@@ -7,8 +7,8 @@ using Avalonia.Media.Imaging;
 namespace DevTools.Desktop;
 
 /// <summary>
-/// The application mark, drawn from the same geometry as <c>DevTools.Server/wwwroot/favicon.svg</c>
-/// (a 64 by 64 tile with two chevrons and a dot), so the desktop app, taskbar and web UI show one logo.
+/// The application mark: a 64 by 64 tile with two chevrons and a dot, so the desktop app and
+/// taskbar show one logo.
 /// </summary>
 public static class AppLogo
 {
