@@ -209,3 +209,189 @@ public class GitInfoTests
         Assert.Null(GitInfo.ParseLastCommitDate(null));
     }
 }
+
+public sealed class ProjectIdentityTests : IDisposable
+{
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "devtools-tests", Guid.NewGuid().ToString("n"));
+
+    public ProjectIdentityTests() => Directory.CreateDirectory(_root);
+
+    private void Write(string relative, string content)
+    {
+        var path = Path.Combine(_root, relative.Replace('/', Path.DirectorySeparatorChar));
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, content);
+    }
+
+    private static void WriteGitRemote(string repoDirectory, string remote)
+    {
+        var gitDirectory = Path.Combine(repoDirectory, ".git");
+        Directory.CreateDirectory(gitDirectory);
+        File.WriteAllText(Path.Combine(gitDirectory, "config"),
+            $"[core]\n\trepositoryformatversion = 0\n[remote \"origin\"]\n\turl = {remote}\n");
+    }
+
+    private static List<ProjectRecord> Scan(string root, IEnumerable<ProjectRecord>? previous = null)
+    {
+        var options = new ScanOptions
+        {
+            Roots = [root],
+            MaxDepth = 8,
+            MaxParallelism = 2,
+            ReadGitMetadata = true
+        };
+        var walk = new DirectoryWalker().Walk(options);
+        return new ProjectScanner().Build(walk, options, previous);
+    }
+
+    [Fact]
+    public void MovedGitProjectKeepsKeyFirstSeenAndIgnoredState()
+    {
+        var original = Path.Combine(_root, "first");
+        var moved = Path.Combine(_root, "second");
+        Write("first/package.json", """{ "name": "acme-api" }""");
+        WriteGitRemote(original, "https://github.com/acme/api.git");
+
+        var first = Assert.Single(Scan(_root));
+        Assert.Equal("git:github.com/acme/api", first.Key);
+        var firstSeen = new DateTimeOffset(2024, 1, 2, 3, 4, 5, TimeSpan.Zero);
+        first.FirstSeenAt = firstSeen;
+        first.State = ProjectState.Ignored;
+
+        Directory.Move(original, moved);
+        var second = Assert.Single(Scan(_root, [first]));
+
+        Assert.Equal(first.Key, second.Key);
+        Assert.Equal(Path.Combine(_root, "second"), second.Path);
+        Assert.Equal(firstSeen, second.FirstSeenAt);
+        Assert.Equal(ProjectState.Ignored, second.State);
+    }
+
+    [Fact]
+    public void MonorepoProjectsUseRemoteAndSubpathAndSurviveWholeRepoMove()
+    {
+        var repo = Path.Combine(_root, "mono");
+        Write("mono/services/api/package.json", """{ "name": "api" }""");
+        Write("mono/services/web/package.json", """{ "name": "web" }""");
+        WriteGitRemote(repo, "git@github.com:acme/mono.git");
+
+        var first = Scan(_root);
+        var api = Assert.Single(first, p => p.DisplayName == "api");
+        var web = Assert.Single(first, p => p.DisplayName == "web");
+        Assert.Equal("git:github.com/acme/mono#services/api", api.Key);
+        Assert.Equal("git:github.com/acme/mono#services/web", web.Key);
+        Assert.NotEqual(api.Key, web.Key);
+
+        var firstSeen = new DateTimeOffset(2024, 2, 3, 4, 5, 6, TimeSpan.Zero);
+        api.FirstSeenAt = firstSeen;
+        api.State = ProjectState.Ignored;
+
+        Directory.Move(repo, Path.Combine(_root, "moved-mono"));
+        var second = Scan(_root, first);
+        var apiAfter = Assert.Single(second, p => p.DisplayName == "api");
+
+        Assert.Equal(api.Key, apiAfter.Key);
+        Assert.Equal(firstSeen, apiAfter.FirstSeenAt);
+        Assert.Equal(ProjectState.Ignored, apiAfter.State);
+    }
+
+    [Fact]
+    public void NonGitProjectRenameFallsBackToDeterministicPathKey()
+    {
+        var original = Path.Combine(_root, "plain");
+        var renamed = Path.Combine(_root, "renamed");
+        Write("plain/package.json", """{ "name": "plain" }""");
+
+        var first = Assert.Single(Scan(_root));
+        Assert.Equal(ProjectScanner.MakeKey(original), first.Key);
+        var firstSeen = new DateTimeOffset(2024, 3, 4, 5, 6, 7, TimeSpan.Zero);
+        first.FirstSeenAt = firstSeen;
+        first.State = ProjectState.Ignored;
+
+        var rescan = Assert.Single(Scan(_root, [first]));
+        Assert.Equal(first.Key, rescan.Key);
+        Assert.Equal(firstSeen, rescan.FirstSeenAt);
+        Assert.Equal(ProjectState.Ignored, rescan.State);
+
+        Directory.Move(original, renamed);
+        var moved = Assert.Single(Scan(_root, [first]));
+
+        Assert.Equal(ProjectScanner.MakeKey(renamed), moved.Key);
+        Assert.NotEqual(first.Key, moved.Key);
+        Assert.NotEqual(firstSeen, moved.FirstSeenAt);
+        Assert.NotEqual(ProjectState.Ignored, moved.State);
+
+        var movedRescan = Assert.Single(Scan(_root, [moved]));
+        Assert.Equal(moved.Key, movedRescan.Key);
+        Assert.Equal(moved.FirstSeenAt, movedRescan.FirstSeenAt);
+    }
+
+    [Fact]
+    public void DuplicateRemoteClonesRemainDistinctAndAmbiguousOnMove()
+    {
+        var a = Path.Combine(_root, "clones", "a");
+        var b = Path.Combine(_root, "clones", "b");
+        Write("clones/a/package.json", """{ "name": "clone-a" }""");
+        Write("clones/b/package.json", """{ "name": "clone-b" }""");
+        WriteGitRemote(a, "https://github.com/acme/api.git");
+        WriteGitRemote(b, "https://github.com/acme/api.git");
+
+        var first = Scan(_root);
+        Assert.Equal(2, first.Count);
+        var firstA = Assert.Single(first, p => p.DisplayName == "clone-a");
+        var firstB = Assert.Single(first, p => p.DisplayName == "clone-b");
+        Assert.Equal(ProjectScanner.MakeKey(a), firstA.Key);
+        Assert.Equal(ProjectScanner.MakeKey(b), firstB.Key);
+        Assert.NotEqual(firstA.Key, firstB.Key);
+
+        var firstSeenA = new DateTimeOffset(2024, 4, 5, 6, 7, 8, TimeSpan.Zero);
+        firstA.FirstSeenAt = firstSeenA;
+        firstA.State = ProjectState.Ignored;
+
+        var second = Scan(_root, first);
+        var secondA = Assert.Single(second, p => p.DisplayName == "clone-a");
+        var secondB = Assert.Single(second, p => p.DisplayName == "clone-b");
+        Assert.Equal(firstA.Key, secondA.Key);
+        Assert.Equal(firstB.Key, secondB.Key);
+        Assert.Equal(firstSeenA, secondA.FirstSeenAt);
+        Assert.Equal(ProjectState.Ignored, secondA.State);
+
+        var c = Path.Combine(_root, "clones", "c");
+        Directory.Move(a, c);
+        var third = Scan(_root, second);
+        Assert.Equal(2, third.Count);
+        var movedA = Assert.Single(third, p => p.DisplayName == "clone-a");
+        Assert.Equal(ProjectScanner.MakeKey(c), movedA.Key);
+        Assert.NotEqual(ProjectScanner.MakeKey(a), movedA.Key);
+        Assert.NotEqual(ProjectState.Ignored, movedA.State);
+    }
+
+    [Fact]
+    public void LegacyPathKeyAtSamePathMigratesToGitKeyAndKeepsState()
+    {
+        var repo = Path.Combine(_root, "legacy-repo");
+        Write("legacy-repo/package.json", """{ "name": "legacy-api" }""");
+        WriteGitRemote(repo, "https://github.com/acme/legacy-api.git");
+
+        var legacy = new ProjectRecord
+        {
+            Key = ProjectScanner.MakeKey(repo),
+            Path = repo,
+            Name = "legacy-api",
+            State = ProjectState.Ignored,
+            FirstSeenAt = new DateTimeOffset(2021, 5, 6, 7, 8, 9, TimeSpan.Zero)
+        };
+
+        var migrated = Assert.Single(Scan(_root, [legacy]));
+
+        Assert.Equal("git:github.com/acme/legacy-api", migrated.Key);
+        Assert.Equal(legacy.FirstSeenAt, migrated.FirstSeenAt);
+        Assert.Equal(ProjectState.Ignored, migrated.State);
+    }
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_root, recursive: true); }
+        catch { /* best effort */ }
+    }
+}

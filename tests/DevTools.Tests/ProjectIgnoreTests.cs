@@ -1,4 +1,5 @@
 using DevTools.Core.Model;
+using DevTools.Providers;
 using DevTools.Scan;
 using DevTools.Store;
 using Xunit;
@@ -81,6 +82,48 @@ public sealed class ProjectIgnoreTests
             Directory.CreateDirectory(Path.Combine(path, "node_modules"));
             Assert.True(ProjectIgnore.Set(store, path, ignored: true).Succeeded);
             Assert.Empty(DevTools.Providers.ArtifactCleanup.Plan(store.Load()!.Projects, path));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public async Task IgnoredStateSurvivesMovingAGitProject()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "devtools-tests", Guid.NewGuid().ToString("N"));
+        var project = Path.Combine(root, "repo");
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(project, ".git"));
+            File.WriteAllText(Path.Combine(project, "package.json"), """{ "name": "acme-api" }""");
+            File.WriteAllText(Path.Combine(project, ".git", "config"),
+                "[remote \"origin\"]\n\turl = https://github.com/acme/api.git\n");
+
+            var store = new SqliteStore(Path.Combine(root, "store"));
+            var service = new ScanService();
+            var first = await service.ScanAsync(new ScanRequest { Roots = [root], IncludeInventory = false });
+            store.Save(first);
+            var key = Assert.Single(first.Projects).Key;
+            Assert.Equal("git:github.com/acme/api", key);
+
+            Assert.True(ProjectIgnore.Set(store, project, ignored: true).Succeeded);
+            var ignored = store.Load()!;
+            var firstSeen = Assert.Single(ignored.Projects).FirstSeenAt;
+
+            var movedPath = Path.Combine(root, "moved");
+            Directory.Move(project, movedPath);
+            var second = await service.ScanAsync(new ScanRequest { Roots = [root], IncludeInventory = false }, ignored);
+            var moved = Assert.Single(second.Projects);
+
+            Assert.Equal(key, moved.Key);
+            Assert.Equal(firstSeen, moved.FirstSeenAt);
+            Assert.Equal(ProjectState.Ignored, moved.State);
+            Assert.Equal(movedPath, moved.Path);
+
+            store.Save(second);
+            var change = Assert.Single(store.Changes()!.Moved);
+            Assert.Equal(key, change.Key);
+            Assert.Equal(project, change.FromPath);
+            Assert.Equal(movedPath, change.ToPath);
         }
         finally { Directory.Delete(root, true); }
     }

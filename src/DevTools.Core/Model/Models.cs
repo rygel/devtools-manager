@@ -201,7 +201,12 @@ public sealed class MarkerHit
 /// <summary>A discovered development project and everything we extracted from it.</summary>
 public sealed class ProjectRecord
 {
-    /// <summary>Stable identity across moves: git remote + subpath, else manifest identity, else path hash.</summary>
+    /// <summary>
+    /// Stable identity across moves: normalized git remote origin plus the slash-separated
+    /// subpath inside that repository (empty for the repo root). Projects without a git remote,
+    /// and duplicate clones whose remote identity is ambiguous, fall back deterministically to
+    /// the normalized absolute path.
+    /// </summary>
     public string Key { get; set; } = "";
 
     public string Path { get; set; } = "";

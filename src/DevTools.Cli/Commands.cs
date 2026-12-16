@@ -672,6 +672,7 @@ internal static class Commands
                 previousScanAt = changes.PreviousScanAt,
                 added = changes.Added,
                 removed = changes.Removed,
+                moved = changes.Moved,
                 changed = changes.Changed
             });
             return 0;
@@ -684,14 +685,15 @@ internal static class Commands
         }
 
         Out.Line($"Changes from {changes.PreviousScanAt.Value.ToLocalTime():yyyy-MM-dd HH:mm} to {changes.CurrentScanAt.ToLocalTime():yyyy-MM-dd HH:mm}");
-        if (changes.Added.Count + changes.Removed.Count + changes.Changed.Count == 0)
+        if (changes.Added.Count + changes.Removed.Count + changes.Moved.Count + changes.Changed.Count == 0)
         {
-            Out.Line(Out.DimText("  no projects were added, removed or changed"));
+            Out.Line(Out.DimText("  no projects were added, removed, moved or changed"));
             return 0;
         }
 
         foreach (var project in changes.Added) Out.Line("  " + Out.GreenText("added    ") + project.Name + "  " + Format.Path(project.Path));
         foreach (var project in changes.Removed) Out.Line("  " + Out.RedText("removed  ") + project.Name + "  " + Format.Path(project.Path));
+        foreach (var move in changes.Moved) Out.Line("  " + Out.CyanText("moved    ") + move.Name + "  " + Format.Path(move.FromPath) + " -> " + Format.Path(move.ToPath));
         foreach (var project in changes.Changed) Out.Line("  " + Out.YellowText("changed  ") + project.Name + "  " + Format.Path(project.Path));
         return 0;
     }

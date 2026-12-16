@@ -61,22 +61,77 @@ public sealed class ProjectScanner
         IEnumerable<ProjectRecord>? previous = null,
         CancellationToken cancellationToken = default)
     {
-        var previousByKey = new Dictionary<string, ProjectRecord>(StringComparer.Ordinal);
-        if (previous is not null)
-        {
-            foreach (var record in previous)
-                previousByKey[record.Key] = record;
-        }
-
-        var projects = new List<ProjectRecord>(walk.Candidates.Count);
+        var identities = new List<CandidateIdentity>(walk.Candidates.Count);
         var seenPaths = new HashSet<string>(StringComparer.Ordinal);
+        var gitCache = new Dictionary<string, GitProjectInfo>(GitPathComparer);
 
         foreach (var candidate in walk.Candidates)
         {
+            var pathKey = MakeKey(candidate.Path);
+            if (!seenPaths.Add(pathKey)) continue;
+
+            var (git, gitKey) = InspectGit(candidate.Path, gitCache);
+            identities.Add(new CandidateIdentity
+            {
+                Candidate = candidate,
+                PathKey = pathKey,
+                GitKey = gitKey,
+                Git = git
+            });
+        }
+
+        // A remote + subpath identifies one project while it is unambiguous. Two on-disk
+        // clones of the same repository share that key, so both fall back to path identity
+        // instead of colliding and being merged into one record.
+        var gitKeyCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var identity in identities)
+        {
+            if (identity.GitKey is null) continue;
+            gitKeyCounts[identity.GitKey] = gitKeyCounts.GetValueOrDefault(identity.GitKey) + 1;
+        }
+        foreach (var identity in identities)
+        {
+            identity.Key = identity.GitKey is not null && gitKeyCounts[identity.GitKey] == 1
+                ? identity.GitKey
+                : identity.PathKey;
+        }
+
+        var previousByKey = new Dictionary<string, ProjectRecord>(StringComparer.Ordinal);
+        var previousByPath = new Dictionary<string, ProjectRecord>(StringComparer.Ordinal);
+        if (previous is not null)
+        {
+            foreach (var record in previous)
+            {
+                previousByKey[record.Key] = record;
+                previousByPath.TryAdd(MakeKey(record.Path), record);
+            }
+        }
+
+        // Match stable keys first so a moved project wins over a different project that now
+        // occupies its old path. The path fallback keeps state when an older snapshot used
+        // path keys, or when an identity transition (duplicate remote fallback) moved a key.
+        var matchedPrior = new ProjectRecord?[identities.Count];
+        var claimedPrior = new HashSet<ProjectRecord>();
+        for (var i = 0; i < identities.Count; i++)
+        {
+            if (previousByKey.TryGetValue(identities[i].Key, out var prior) && claimedPrior.Add(prior))
+                matchedPrior[i] = prior;
+        }
+        for (var i = 0; i < identities.Count; i++)
+        {
+            if (matchedPrior[i] is not null) continue;
+            if (previousByPath.TryGetValue(identities[i].PathKey, out var prior) && claimedPrior.Add(prior))
+                matchedPrior[i] = prior;
+        }
+
+        var projects = new List<ProjectRecord>(walk.Candidates.Count);
+
+        for (var index = 0; index < identities.Count; index++)
+        {
             if (cancellationToken.IsCancellationRequested) break;
 
-            var key = MakeKey(candidate.Path);
-            if (!seenPaths.Add(key)) continue;
+            var candidate = identities[index].Candidate;
+            var key = identities[index].Key;
 
             var (score, suppressedReason) = Confidence.Evaluate(candidate);
             var context = new ProjectContext
@@ -146,13 +201,16 @@ public sealed class ProjectScanner
 
             if (options.ReadGitMetadata)
             {
-                var git = GitInfo.Read(candidate.Path, context.Fs);
-                record.GitRemote = git.Remote;
-                record.GitBranch = git.Branch;
-                record.LastCommitAt = git.LastCommitAt;
+                var git = identities[index].Git;
+                if (git is not null)
+                {
+                    record.GitRemote = git.Remote;
+                    record.GitBranch = git.Branch;
+                    record.LastCommitAt = git.LastCommitAt;
 
-                if (git.Remote is not null && record.Name is null)
-                    record.Name = git.Remote.Split('/').LastOrDefault();
+                    if (git.Remote is not null && record.Name is null)
+                        record.Name = git.Remote.Split('/').LastOrDefault();
+                }
             }
 
             record.LastActivityAt = Max(record.LastCommitAt, TryGetWriteTime(candidate.Path));
@@ -165,7 +223,7 @@ public sealed class ProjectScanner
             }
 
             // Identity across rescans: first-seen date and user intent survive.
-            if (previousByKey.TryGetValue(key, out var prior))
+            if (matchedPrior[index] is { } prior)
             {
                 record.FirstSeenAt = prior.FirstSeenAt;
                 if (prior.State == ProjectState.Ignored) record.State = ProjectState.Ignored;
@@ -258,10 +316,95 @@ public sealed class ProjectScanner
             .ToList();
     }
 
+    /// <summary>
+    /// Fallback project key: the normalized absolute path. Used for projects without a git
+    /// remote and for duplicate clones whose remote identity is ambiguous. Deterministic and
+    /// stable for same-path rescans, but a rename or move changes it.
+    /// </summary>
     internal static string MakeKey(string path)
     {
         var normalized = path.Replace('\\', '/').TrimEnd('/');
         return OperatingSystem.IsWindows() ? normalized.ToLowerInvariant() : normalized;
+    }
+
+    /// <summary>
+    /// Primary project key: normalized git remote origin plus the project's slash-separated
+    /// subpath inside that repository (empty for the repository root). Survives folder moves.
+    /// </summary>
+    internal static string MakeGitKey(string normalizedRemote, string relativeSubpath)
+    {
+        var remote = normalizedRemote.Replace('\\', '/').Trim().TrimEnd('/');
+        var subpath = relativeSubpath.Replace('\\', '/').Trim('/');
+        return subpath.Length == 0 ? "git:" + remote : "git:" + remote + "#" + subpath;
+    }
+
+    private static StringComparer GitPathComparer =>
+        OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+
+    private static (GitProjectInfo? Info, string? GitKey) InspectGit(string projectPath, Dictionary<string, GitProjectInfo> cache)
+    {
+        var repoRoot = FindGitRoot(projectPath);
+        if (repoRoot is null) return (null, null);
+
+        if (!cache.TryGetValue(repoRoot, out var info))
+        {
+            info = GitInfo.Read(repoRoot, new PhysicalProjectFileSystem(repoRoot));
+            cache[repoRoot] = info;
+        }
+
+        if (string.IsNullOrWhiteSpace(info.Remote)) return (info, null);
+        return (info, MakeGitKey(info.Remote, RelativeSubpath(repoRoot, projectPath)));
+    }
+
+    private static string? FindGitRoot(string path)
+    {
+        try
+        {
+            var directory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+            while (!string.IsNullOrEmpty(directory))
+            {
+                var marker = Path.Combine(directory, ".git");
+                if (Directory.Exists(marker) || File.Exists(marker)) return directory;
+
+                var parent = Path.GetDirectoryName(directory);
+                if (string.IsNullOrEmpty(parent) ||
+                    string.Equals(parent, directory, StringComparison.OrdinalIgnoreCase))
+                    return null;
+
+                directory = Path.TrimEndingDirectorySeparator(parent);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return null;
+        }
+
+        return null;
+    }
+
+    private static string RelativeSubpath(string repoRoot, string projectPath)
+    {
+        try
+        {
+            var relative = Path.GetRelativePath(repoRoot, projectPath);
+            if (relative is "." or "") return "";
+
+            var normalized = relative.Replace('\\', '/').Trim('/');
+            return OperatingSystem.IsWindows() ? normalized.ToLowerInvariant() : normalized;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return "";
+        }
+    }
+
+    private sealed class CandidateIdentity
+    {
+        public required DiscoveredDirectory Candidate { get; init; }
+        public required string PathKey { get; init; }
+        public string? GitKey { get; init; }
+        public GitProjectInfo? Git { get; init; }
+        public string Key { get; set; } = "";
     }
 
     private static string ResolveRealPath(string path)
