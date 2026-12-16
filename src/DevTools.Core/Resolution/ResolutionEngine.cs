@@ -178,6 +178,13 @@ public sealed class ResolutionEngine
         var installed = Installed(tool);
         if (installed.Count == 0)
         {
+            if (effective.Strength == RequirementStrength.Advisory)
+            {
+                result.Status = ResolutionStatus.NotManaged;
+                result.Detail = AdvisoryDetail(effective, tool, noInstalled: true);
+                return result;
+            }
+
             result.Status = ResolutionStatus.Missing;
             result.Detail = $"no {ToolKinds.Display(tool)} installation found";
             return result;
@@ -219,6 +226,13 @@ public sealed class ResolutionEngine
         var nearest = Nearest(installed, effective, tool);
         result.Nearest = nearest;
 
+        if (effective.Strength == RequirementStrength.Advisory)
+        {
+            result.Status = ResolutionStatus.NotManaged;
+            result.Detail = AdvisoryDetail(effective, tool, noInstalled: false);
+            return result;
+        }
+
         if (effective.Constraint.Kind == ConstraintKind.Exact)
         {
             result.Status = ResolutionStatus.Missing;
@@ -236,6 +250,14 @@ public sealed class ResolutionEngine
         }
 
         return result;
+    }
+
+    private static string AdvisoryDetail(Requirement requirement, ToolKind tool, bool noInstalled)
+    {
+        var declaration = $"advisory {requirement.Display} from {requirement.Provenance.Describe()}";
+        return noInstalled
+            ? $"{declaration}; {ToolKinds.Display(tool)} is not managed here and no installation was found"
+            : $"{declaration}; {ToolKinds.Display(tool)} is not managed here and no installed version matches";
     }
 
     private static bool Satisfies(Requirement requirement, VersionNumber version, ToolKind tool)
