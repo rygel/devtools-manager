@@ -19,7 +19,8 @@ public static class CleanupExecution
         if (!string.Equals(fingerprint, ArtifactCleanup.Fingerprint(targets), StringComparison.OrdinalIgnoreCase))
             return new(false, [], "The cleanup plan changed. Review the current list again.");
         var gio = OperatingSystem.IsLinux() ? PathSolver.Which("gio") : null;
-        if (!OperatingSystem.IsWindows() && gio is null)
+        var macTrash = OperatingSystem.IsMacOS() ? MacTrash.Shared.ResolveDirectory() : null;
+        if (!OperatingSystem.IsWindows() && gio is null && macTrash is null)
             return new(false, [], "Recoverable deletion is unavailable on this platform.");
         if (targets.Count == 0) return new(true, []);
         if (!store.AppendAudit(new AuditEntry { Action = "prune-plan", Target = projectPath ?? "multiple projects",
@@ -55,6 +56,11 @@ public static class CleanupExecution
                     Microsoft.VisualBasic.FileIO.FileSystem.DeleteDirectory(target.Directory,
                         Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs,
                         Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
+                else if (OperatingSystem.IsMacOS())
+                {
+                    if (macTrash is null) throw new IOException("The user Trash is unavailable; the target was not moved.");
+                    MacTrash.Shared.Move(target.Directory, macTrash);
+                }
                 else
                 {
                     var result = ProcessRunner.Shared.Run(gio!, ["trash", "--", target.Directory], TimeSpan.FromMinutes(2));
