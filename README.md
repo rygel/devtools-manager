@@ -561,6 +561,9 @@ dotnet test tests/DevTools.Tests/DevTools.Tests.csproj
 Tests cover the constraint algebra (Java `1.8`, Maven ordering, PEP 440, unions, caret and
 tilde), .NET `rollForward` policies, every parser against in-memory fixture projects, the
 pruning policy, confidence scoring, and an end-to-end walk over a real temporary directory tree.
+A deterministic synthetic corpus (146 labelled projects plus trap layouts) gates detection
+recall/precision at 97% and exact requirement extraction; setting `DEVTOOLS_BENCH=1` additionally
+runs a generated ~24k-directory cold-scan benchmark with a 30-second budget.
 
 ## Limits worth knowing
 

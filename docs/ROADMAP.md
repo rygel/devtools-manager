@@ -43,7 +43,7 @@ No batch is considered done from a sub-agent summary alone.
 | #3 | Stable project identity across folder moves | Done in `27a41fd` |
 | #4 | Incremental rescans with marker metadata cache | Done in `42df5f7` |
 | #5 | Filesystem watching / journal replay | Done in `a0d7158` (foreground watch slice) |
-| #6 | Labelled corpus and benchmark gates | In implementation |
+| #6 | Labelled corpus and benchmark gates | Done in `e4f7f6c` |
 
 ### Release, CI, and platform validation
 
