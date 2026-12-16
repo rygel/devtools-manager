@@ -42,7 +42,7 @@ No batch is considered done from a sub-agent summary alone.
 | #2 | Advisory-only launcher requirements reported as missing toolchains | Done in `9dc3f07` |
 | #3 | Stable project identity across folder moves | Done in `27a41fd` |
 | #4 | Incremental rescans with marker metadata cache | Done in `42df5f7` |
-| #5 | Filesystem watching / journal replay | Queued after #4 |
+| #5 | Filesystem watching / journal replay | In implementation (foreground watch slice) |
 | #6 | Labelled corpus and benchmark gates | Queued; benchmark design can start after #4 |
 
 ### Release, CI, and platform validation
@@ -65,7 +65,7 @@ No batch is considered done from a sub-agent summary alone.
 
 | Issue | Gap | Status |
 |---|---|---|
-| #11 | Single-project pin/unpin creation | Queued after migration planner review |
+| #11 | Single-project pin/unpin creation | In implementation |
 | #12 | Prune unused toolchains through owning managers | Queued |
 | #13 | Opt-in package-cache cleaning | Queued |
 | #14 | Execute undo/rollback where managers support it | Queued |
@@ -140,4 +140,5 @@ Do not describe a build as release-ready until all of the following are true:
 - current `win`/`linux`/`macos` artifacts are built from the release commit,
 - Linux/macOS runtime smoke tests have actually run on those platforms,
 - stale `dist/` binaries from earlier prototypes are removed or regenerated.
+
 
