@@ -408,6 +408,7 @@ Safety properties, all enforced in code rather than convention:
 | `devtools outdated` | installed toolchains with a newer release, from the local endoflife.date cache; `--refresh` fetches it, `--json` for scripts. JDK and .NET SDK installs are not compared; `--sdk` lists .NET SDK patch status from `dotnet sdk check` instead |
 | `devtools update [--tool NAME]` | plan toolchain updates using each manager's own documented update command (dry run); `--outdated-only` keeps steps known to be outdated, `--refresh` refreshes the release data, `--apply --yes --plan TOKEN` runs them and writes each to the audit log. The desktop app has the same flow in the Toolchains page. Every command and its source is in [docs/UPDATING.md](docs/UPDATING.md) |
 | `devtools prune` | plan artifact cleanup (dry run) |
+| `devtools pin --tool <tool> --version <v> [PATH]` | create or update one project's native pin file (dry run; `--apply --yes --plan TOKEN` writes it) |
 | `devtools migrate <tool> --to <v>` | rewrite version pins across every project |
 | `devtools disk` | disk usage by project |
 | `devtools export` | emit `mise` / `sdkmanrc` / `lock` |
