@@ -196,6 +196,31 @@ public sealed class MarkerHit
     public string RelPath { get; set; } = "";
     public bool Strong { get; set; }
     public Ecosystem? Ecosystem { get; set; }
+
+    /// <summary>
+    /// Marker file size captured during the directory walk without opening the file.
+    /// Null for marker directories and for snapshots that predate the cache.
+    /// </summary>
+    public long? SizeBytes { get; set; }
+
+    /// <summary>
+    /// Marker file last-write time (UTC ticks) captured during the directory walk.
+    /// Null for marker directories and for snapshots that predate the cache.
+    /// </summary>
+    public long? LastWriteTimeUtcTicks { get; set; }
+}
+
+/// <summary>
+/// Filesystem metadata captured for a marker file during the walk. There is no portable
+/// file identity across platforms without fragile native calls, so the cache key is the
+/// project-relative path plus size and last-write ticks. An edit that preserves both size
+/// and timestamp is therefore invisible until the parser version changes or another marker
+/// changes.
+/// </summary>
+public sealed class MarkerFileMetadata
+{
+    public long SizeBytes { get; set; }
+    public long LastWriteTimeUtcTicks { get; set; }
 }
 
 /// <summary>A discovered development project and everything we extracted from it.</summary>
@@ -243,6 +268,18 @@ public sealed class ProjectRecord
     public List<MarkerHit> Markers { get; set; } = [];
 
     public List<Diagnostic> Diagnostics { get; set; } = [];
+
+    /// <summary>
+    /// Parser/cache version that produced this record's parsed fields. Zero means the
+    /// record predates the marker metadata cache and must be fully parsed on rescan.
+    /// </summary>
+    public int ParserVersion { get; set; }
+
+    /// <summary>
+    /// Manifest-extracted name before git and remembered-name fallbacks. Kept separately
+    /// so a cached parse still applies fresh git metadata naming rules.
+    /// </summary>
+    public string? ParsedName { get; set; }
 
     public long? SizeBytes { get; set; }
 

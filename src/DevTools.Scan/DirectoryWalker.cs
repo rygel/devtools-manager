@@ -160,6 +160,22 @@ public sealed class DirectoryWalker
                     }
 
                     discovered.MarkerFiles.Add(entry.Name);
+                    if (entry is FileInfo markerFile)
+                    {
+                        try
+                        {
+                            discovered.MarkerFileMetadata[entry.Name] = new MarkerFileMetadata
+                            {
+                                SizeBytes = markerFile.Length,
+                                LastWriteTimeUtcTicks = markerFile.LastWriteTimeUtc.Ticks
+                            };
+                        }
+                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FileNotFoundException or DirectoryNotFoundException)
+                        {
+                            // Metadata unavailable: the scanner treats the project as uncacheable.
+                        }
+                    }
+
                     if (strong) discovered.HasStrongMarker = true;
                     if (strong) isProjectCandidate = true;
                 }

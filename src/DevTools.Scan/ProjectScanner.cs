@@ -9,6 +9,12 @@ namespace DevTools.Scan;
 /// </summary>
 public sealed class ProjectScanner
 {
+    /// <summary>
+    /// Version of parser/extraction logic whose output may be reused from a marker
+    /// metadata cache hit. Bump whenever parser semantics or extracted fields change.
+    /// </summary>
+    public const int ParserVersion = 1;
+
     private readonly IReadOnlyList<IProjectParser> _parsers;
 
     public ProjectScanner(IEnumerable<IProjectParser>? parsers = null)
@@ -135,70 +141,103 @@ public sealed class ProjectScanner
             var key = identities[index].Key;
 
             var (score, suppressedReason) = Confidence.Evaluate(candidate);
-            var context = new ProjectContext
+            var markers = BuildMarkers(candidate);
+            var priorRecord = matchedPrior[index];
+
+            ProjectRecord record;
+            if (score >= Confidence.Threshold && priorRecord is not null && CanReuseParse(candidate, markers, priorRecord))
             {
-                Directory = candidate.Path,
-                Fs = new PhysicalProjectFileSystem(candidate.Path)
-            };
-
-            if (score >= Confidence.Threshold)
-            {
-                var present = new HashSet<Ecosystem>();
-                foreach (var file in candidate.MarkerFiles)
+                record = new ProjectRecord
                 {
-                    // Weak markers (README, .gitignore) say "this is a project" but never
-                    // "this is a Node project" — only strong markers establish an ecosystem.
-                    if (!MarkerCatalog.Strong.ContainsKey(file)) continue;
-                    if (MarkerCatalog.TryClassify(file, out var ecosystem, out _))
-                        present.Add(ecosystem);
-                }
-
-                foreach (var parser in _parsers)
-                {
-                    // Running every parser for every project would tag all of them with all
-                    // ecosystems. Only parsers whose ecosystem is actually present, plus the
-                    // multi-tool pin parser, may contribute.
-                    var relevant = parser.Id is "pins" or "ci" or "container" || present.Contains(parser.Ecosystem) ||
-                                   (parser.Ecosystem == Ecosystem.Container && present.Contains(Ecosystem.Container));
-
-                    if (!relevant) continue;
-
-                    try
-                    {
-                        parser.Extract(context);
-                    }
-                    catch (Exception ex)
-                    {
-                        context.Warn("parser-failed", $"{parser.Id}: {ex.GetType().Name}: {ex.Message}");
-                    }
-                }
+                    Key = key,
+                    Path = candidate.Path,
+                    RealPath = ResolveRealPath(candidate.Path),
+                    Name = priorRecord.ParsedName,
+                    ParsedName = priorRecord.ParsedName,
+                    ParserVersion = ProjectScanner.ParserVersion,
+                    Confidence = score,
+                    State = ProjectState.Active,
+                    SuppressedReason = suppressedReason,
+                    Ecosystems = [.. priorRecord.Ecosystems],
+                    // Inherited requirements are re-derived after all projects parse, so a
+                    // cached child follows its parent's current pin instead of a stale one.
+                    Requirements = priorRecord.Requirements
+                        .Where(r => !IsInherited(r))
+                        .Select(CloneRequirement)
+                        .ToList(),
+                    Frameworks = priorRecord.Frameworks.Select(CloneFramework).ToList(),
+                    Diagnostics = priorRecord.Diagnostics.Select(d => CloneDiagnostic(d, candidate.Path)).ToList(),
+                    Markers = markers,
+                    FirstSeenAt = DateTimeOffset.Now,
+                    LastSeenAt = DateTimeOffset.Now
+                };
             }
-
-            var record = new ProjectRecord
+            else
             {
-                Key = key,
-                Path = candidate.Path,
-                RealPath = ResolveRealPath(candidate.Path),
-                Name = context.Name,
-                Confidence = score,
-                State = score >= Confidence.Threshold ? ProjectState.Active : ProjectState.Suppressed,
-                SuppressedReason = suppressedReason,
-                Ecosystems = BuildEcosystems(candidate, context),
-                Requirements = context.Requirements,
-                Frameworks = score >= Confidence.Threshold ? DetectFrameworks(context) : [],
-                Diagnostics = context.Diagnostics,
-                Markers = candidate.MarkerFiles
-                    .Select(f => new MarkerHit
+                var context = new ProjectContext
+                {
+                    Directory = candidate.Path,
+                    Fs = new PhysicalProjectFileSystem(candidate.Path)
+                };
+
+                if (score >= Confidence.Threshold)
+                {
+                    var present = new HashSet<Ecosystem>();
+                    foreach (var file in candidate.MarkerFiles)
                     {
-                        RelPath = f,
-                        Strong = MarkerCatalog.Strong.ContainsKey(f),
-                        Ecosystem = MarkerCatalog.TryClassify(f, out var eco, out _) ? eco : null
-                    })
-                    .Concat(candidate.MarkerDirectories.Select(d => new MarkerHit { RelPath = d, Strong = false }))
-                    .ToList(),
-                FirstSeenAt = DateTimeOffset.Now,
-                LastSeenAt = DateTimeOffset.Now
-            };
+                        // Weak markers (README, .gitignore) say "this is a project" but never
+                        // "this is a Node project" — only strong markers establish an ecosystem.
+                        if (!MarkerCatalog.Strong.ContainsKey(file)) continue;
+                        if (MarkerCatalog.TryClassify(file, out var ecosystem, out _))
+                            present.Add(ecosystem);
+                    }
+
+                    foreach (var parser in _parsers)
+                    {
+                        // Running every parser for every project would tag all of them with all
+                        // ecosystems. Only parsers whose ecosystem is actually present, plus the
+                        // multi-tool pin parser, may contribute.
+                        var relevant = parser.Id is "pins" or "ci" or "container" || present.Contains(parser.Ecosystem) ||
+                                       (parser.Ecosystem == Ecosystem.Container && present.Contains(Ecosystem.Container));
+
+                        if (!relevant) continue;
+
+                        try
+                        {
+                            parser.Extract(context);
+                        }
+                        catch (Exception ex)
+                        {
+                            context.Warn("parser-failed", $"{parser.Id}: {ex.GetType().Name}: {ex.Message}");
+                        }
+                    }
+                }
+
+                var parsed = score >= Confidence.Threshold;
+                var cacheable = parsed &&
+                                !HasBlockingParseFailure(context.Diagnostics) &&
+                                HasCompleteMarkerMetadata(candidate);
+
+                record = new ProjectRecord
+                {
+                    Key = key,
+                    Path = candidate.Path,
+                    RealPath = ResolveRealPath(candidate.Path),
+                    Name = context.Name,
+                    ParsedName = parsed ? context.Name : null,
+                    ParserVersion = cacheable ? ProjectScanner.ParserVersion : 0,
+                    Confidence = score,
+                    State = parsed ? ProjectState.Active : ProjectState.Suppressed,
+                    SuppressedReason = suppressedReason,
+                    Ecosystems = BuildEcosystems(candidate, context),
+                    Requirements = context.Requirements,
+                    Frameworks = parsed ? DetectFrameworks(context) : [],
+                    Diagnostics = context.Diagnostics,
+                    Markers = markers,
+                    FirstSeenAt = DateTimeOffset.Now,
+                    LastSeenAt = DateTimeOffset.Now
+                };
+            }
 
             if (options.ReadGitMetadata)
             {
@@ -316,6 +355,113 @@ public sealed class ProjectScanner
             .OrderBy(e => e)
             .ToList();
     }
+
+    private static List<MarkerHit> BuildMarkers(DiscoveredDirectory candidate)
+    {
+        var markers = new List<MarkerHit>(candidate.MarkerFiles.Count + candidate.MarkerDirectories.Count);
+        foreach (var file in candidate.MarkerFiles)
+        {
+            candidate.MarkerFileMetadata.TryGetValue(file, out var metadata);
+            markers.Add(new MarkerHit
+            {
+                RelPath = file,
+                Strong = MarkerCatalog.Strong.ContainsKey(file),
+                Ecosystem = MarkerCatalog.TryClassify(file, out var eco, out _) ? eco : null,
+                SizeBytes = metadata?.SizeBytes,
+                LastWriteTimeUtcTicks = metadata?.LastWriteTimeUtcTicks
+            });
+        }
+
+        foreach (var directory in candidate.MarkerDirectories)
+            markers.Add(new MarkerHit { RelPath = directory, Strong = false });
+
+        return markers;
+    }
+
+    private static bool CanReuseParse(DiscoveredDirectory candidate, List<MarkerHit> currentMarkers, ProjectRecord prior)
+    {
+        if (prior.ParserVersion != ParserVersion) return false;
+        if (HasBlockingParseFailure(prior.Diagnostics)) return false;
+
+        // Unreadable marker metadata means we cannot prove the file is unchanged.
+        foreach (var file in candidate.MarkerFiles)
+        {
+            if (!candidate.MarkerFileMetadata.ContainsKey(file)) return false;
+        }
+
+        if (currentMarkers.Count != prior.Markers.Count) return false;
+
+        var previousByPath = new Dictionary<string, MarkerHit>(StringComparer.Ordinal);
+        foreach (var hit in prior.Markers)
+        {
+            if (string.IsNullOrEmpty(hit.RelPath) || !previousByPath.TryAdd(hit.RelPath, hit)) return false;
+        }
+
+        foreach (var hit in currentMarkers)
+        {
+            if (!previousByPath.Remove(hit.RelPath, out var old)) return false;
+            if (old.Strong != hit.Strong || old.Ecosystem != hit.Ecosystem) return false;
+            if (old.SizeBytes != hit.SizeBytes || old.LastWriteTimeUtcTicks != hit.LastWriteTimeUtcTicks) return false;
+        }
+
+        return previousByPath.Count == 0;
+    }
+
+    private static bool HasCompleteMarkerMetadata(DiscoveredDirectory candidate)
+    {
+        foreach (var file in candidate.MarkerFiles)
+        {
+            if (!candidate.MarkerFileMetadata.ContainsKey(file)) return false;
+        }
+
+        return true;
+    }
+
+    private static bool HasBlockingParseFailure(IEnumerable<Diagnostic> diagnostics) =>
+        diagnostics.Any(d => d.Code is "input-unreadable" or "parser-failed");
+
+    private static bool IsInherited(Requirement requirement) =>
+        requirement.Provenance.Kind == ProvenanceKind.Inferred &&
+        requirement.Provenance.Note is not null &&
+        requirement.Provenance.Note.StartsWith("inherited from ", StringComparison.Ordinal);
+
+    private static Requirement CloneRequirement(Requirement requirement) => new()
+    {
+        Tool = requirement.Tool,
+        Raw = requirement.Raw,
+        Strength = requirement.Strength,
+        Precedence = requirement.Precedence,
+        RollForward = requirement.RollForward,
+        Provenance = CloneProvenance(requirement.Provenance)
+    };
+
+    private static FrameworkUse CloneFramework(FrameworkUse framework) => new()
+    {
+        Id = framework.Id,
+        Name = framework.Name,
+        Ecosystem = framework.Ecosystem,
+        Version = framework.Version,
+        Provenance = CloneProvenance(framework.Provenance)
+    };
+
+    private static Provenance CloneProvenance(Provenance provenance) => new()
+    {
+        Kind = provenance.Kind,
+        FilePath = provenance.FilePath,
+        Line = provenance.Line,
+        Key = provenance.Key,
+        Note = provenance.Note
+    };
+
+    private static Diagnostic CloneDiagnostic(Diagnostic diagnostic, string projectPath) => new()
+    {
+        Severity = diagnostic.Severity,
+        Code = diagnostic.Code,
+        Message = diagnostic.Message,
+        ProjectKey = projectPath,
+        FilePath = diagnostic.FilePath,
+        Line = diagnostic.Line
+    };
 
     /// <summary>
     /// Fallback project key: the normalized absolute path. Used for projects without a git
