@@ -77,7 +77,7 @@ public static class CacheCleanupExecution
                 {
                     Action = "cache-clean", Target = entry.Path, Detail = entry.Tool + ": move cache root to trash",
                     Reversible = true,
-                    Guard = () => CacheCleanup.HasUnsafePath(entry.Path, context.FileSystem)
+                    Guard = () => PathSafety.HasLinkAllowMissing(entry.Path, context.FileSystem.GetAttributes)
                         ? "Refused: cache root is a symbolic link or reparse point."
                         : null
                 };

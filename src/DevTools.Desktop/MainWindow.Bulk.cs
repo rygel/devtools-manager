@@ -355,7 +355,7 @@ public sealed partial class MainWindow
             var targets = await Task.Run(() => ArtifactCleanup.Plan(projects, measure: true, cancellationToken: cancellation));
             if (_disposed) return;
             var rows = targets.Select(target => MakeCleanup(target, null, target.Project.Path, null,
-                target.Directory, target.SizeBytes, !ArtifactCleanup.HasUnsafePath(target.Directory))).ToArray();
+                target.Directory, target.SizeBytes, !PathSafety.HasLink(target.Directory))).ToArray();
             _bulkCleanupTargets.ItemsSource = rows;
             var combined = ArtifactCleanup.Fingerprint(targets);
             _bulkCleanupToken = combined;

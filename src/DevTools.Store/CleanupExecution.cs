@@ -31,7 +31,7 @@ public static class CleanupExecution
                         Target = target.Directory,
                         Detail = target.Project.DisplayName,
                         Reversible = true,
-                        Guard = () => ArtifactCleanup.HasUnsafePath(target.Directory) || ArtifactCleanup.HasChanged(target)
+                        Guard = () => PathSafety.HasLink(target.Directory) || ArtifactCleanup.HasChanged(target)
                             ? "Unsafe, changed, or unavailable path."
                             : null
                     }).ToList()

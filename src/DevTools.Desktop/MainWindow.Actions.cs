@@ -284,7 +284,7 @@ public sealed partial class MainWindow
             var targets = await Task.Run(() => ArtifactCleanup.Plan([selected.Project], selected.Project.Path,
                 measure: true, cancellationToken: _shutdown.Token));
             var rows = targets.Select(target => MakeCleanup(target, null, selected.Project.Path, null,
-                target.Directory, target.SizeBytes, !ArtifactCleanup.HasUnsafePath(target.Directory))).ToArray();
+                target.Directory, target.SizeBytes, !PathSafety.HasLink(target.Directory))).ToArray();
             _cleanupTargets.ItemsSource = rows;
             _status.Text = rows.Length == 0 ? "No cleanup targets found." : "Select a target to move it to trash. Sizes are logical file bytes.";
         }

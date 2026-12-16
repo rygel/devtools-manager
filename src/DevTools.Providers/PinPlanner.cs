@@ -225,7 +225,7 @@ public static class PinPlanner
 
         if (File.Exists(full))
         {
-            if (ArtifactCleanup.HasUnsafePath(full))
+            if (PathSafety.HasLink(full))
                 return Refuse(project, tool, value, $"{relative} is a symbolic link or unavailable", root, relative);
 
             var text = MigrationFile.Read(full, out _);
@@ -282,7 +282,7 @@ public static class PinPlanner
             };
         }
 
-        if (ArtifactCleanup.HasUnsafePath(root))
+        if (PathSafety.HasLink(root))
             return Refuse(project, tool, value, "the project path contains a symbolic link or is unavailable", root, relative);
 
         if (content.Length == 0) content = CreateContent(tool, value);

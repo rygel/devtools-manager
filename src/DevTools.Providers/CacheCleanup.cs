@@ -225,27 +225,6 @@ public static class CacheCleanup
     }
 
     /// <summary>Rechecks that a path and every existing ancestor is free of symlink/reparse points.</summary>
-    public static bool HasUnsafePath(string path, ICacheFileSystem? fileSystem = null)
-    {
-        fileSystem ??= PhysicalCacheFileSystem.Shared;
-        try
-        {
-            var current = TrimFull(path);
-            while (true)
-            {
-                var attributes = fileSystem.GetAttributes(current);
-                if (attributes is { } value && (value & FileAttributes.ReparsePoint) != 0) return true;
-                var parent = Path.GetDirectoryName(current);
-                if (parent is null || parent == current) return false;
-                current = parent;
-            }
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or PathTooLongException)
-        {
-            return true;
-        }
-    }
-
     private static CachePlanEntry Inspect(CacheLocation location, CacheCleanupContext context,
         CancellationToken cancellationToken)
     {
@@ -280,7 +259,7 @@ public static class CacheCleanup
                 "Refused: the cache location could not be inspected.", location.FileName,
                 location.Arguments, "Cache location could not be inspected: " + attributeError, modified);
         }
-        if (attributes is not null && HasUnsafePath(path, context.FileSystem))
+        if (attributes is not null && PathSafety.HasLinkAllowMissing(path, context.FileSystem.GetAttributes))
         {
             safe = false;
             safetyError = "Refused: cache root or an ancestor is a symbolic link or reparse point.";

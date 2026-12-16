@@ -138,7 +138,7 @@ public static class MigrationPlanner
                 var full = Path.Combine(project.Path, relative);
                 if (!File.Exists(full)) continue;
 
-                if (ArtifactCleanup.HasUnsafePath(full))
+                if (PathSafety.HasLink(full))
                 {
                     plan.Skipped.Add($"{project.DisplayName}: {relative} — symbolic link or unavailable path");
                     continue;
@@ -764,7 +764,7 @@ public static class MigrationExecutor
                 return (created, message, null);
             }
 
-            if (ArtifactCleanup.HasUnsafePath(full)) return (false, "path contains a symbolic link or is unavailable", null);
+            if (PathSafety.HasLink(full)) return (false, "path contains a symbolic link or is unavailable", null);
 
             var current = MigrationFile.Read(full, out var hadBom);
             if (current is null) return (false, "file unreadable", null);
@@ -775,7 +775,7 @@ public static class MigrationExecutor
             var backupPath = Path.Combine(backupDirectory, BackupName(edit));
             File.Copy(full, backupPath, overwrite: false);
             var backup = MigrationFile.Read(backupPath, out var backupBom);
-            if (backup != edit.Before || backupBom != hadBom || ArtifactCleanup.HasUnsafePath(full) || MigrationFile.Read(full, out _) != edit.Before)
+            if (backup != edit.Before || backupBom != hadBom || PathSafety.HasLink(full) || MigrationFile.Read(full, out _) != edit.Before)
                 return (false, "file changed while the backup was created", backupPath);
 
             File.WriteAllText(full, edit.After, new UTF8Encoding(hadBom));
@@ -798,7 +798,7 @@ public static class MigrationExecutor
         var directory = Path.GetDirectoryName(full);
         if (directory is null || !Directory.Exists(directory))
             return (false, "target directory is unavailable");
-        if (ArtifactCleanup.HasUnsafePath(directory))
+        if (PathSafety.HasLink(directory))
             return (false, "path contains a symbolic link or is unavailable");
         if (File.Exists(full) || Directory.Exists(full))
             return (false, "file appeared since the plan was built");
@@ -814,7 +814,7 @@ public static class MigrationExecutor
             return (false, "file appeared since the plan was built");
         }
 
-        if (ArtifactCleanup.HasUnsafePath(full))
+        if (PathSafety.HasLink(full))
             return (false, "path contains a symbolic link or is unavailable");
         return (true, "created");
     }

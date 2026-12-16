@@ -158,7 +158,7 @@ public sealed class CacheCleanupTests
         Assert.True(npm.Safe);
         Assert.Equal(CacheCleanupAction.Command, npm.Action);
 
-        Assert.True(CacheCleanup.HasUnsafePath(pnpmStore, fs));
+        Assert.True(PathSafety.HasLinkAllowMissing(pnpmStore, fs.GetAttributes));
         Assert.True(CacheCleanup.IsKnownCachePath(pnpmStore, context));
         Assert.False(CacheCleanup.IsKnownCachePath(Path.Combine(root, "other", "cache"), context));
         Assert.False(CacheCleanup.IsKnownCachePath("relative/cache", context));

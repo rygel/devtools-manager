@@ -1525,7 +1525,7 @@ internal static class Commands
         if (args.Json && !args.Has("apply"))
         {
             JsonOut.Write(new { plan = fingerprint, targets = targets.Select(t => new { project = t.Project.DisplayName, path = t.Directory, sizeBytes = t.SizeBytes,
-                available = !ArtifactCleanup.HasUnsafePath(t.Directory), plan = ArtifactCleanup.Fingerprint([t]) }) });
+                available = !PathSafety.HasLink(t.Directory), plan = ArtifactCleanup.Fingerprint([t]) }) });
             return 0;
         }
 
@@ -1547,7 +1547,7 @@ internal static class Commands
         foreach (var target in targets)
             Out.Line("    " + Out.DimText("•") + " " + target.Directory +
                      (args.Has("measure") ? "  ·  " + (target.SizeBytes is null ? "size unavailable" : HumanBytes.Format(target.SizeBytes)) : "") +
-                     (ArtifactCleanup.HasUnsafePath(target.Directory) ? "  ·  unavailable: unsafe path" : "  ·  available"));
+                     (PathSafety.HasLink(target.Directory) ? "  ·  unavailable: unsafe path" : "  ·  available"));
         if (!args.Has("measure")) Out.Line(Out.DimText("  Add --measure to calculate each target's logical file size."));
 
         Out.Line();

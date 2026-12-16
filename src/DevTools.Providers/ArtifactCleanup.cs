@@ -163,25 +163,6 @@ public static class ArtifactCleanup
         }
     });
 
-    public static bool HasUnsafePath(string path)
-    {
-        try
-        {
-            var current = Path.GetFullPath(path);
-            while (true)
-            {
-                if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0) return true;
-                var parent = Path.GetDirectoryName(current);
-                if (parent is null || parent == current) return false;
-                current = parent;
-            }
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
-        {
-            return true;
-        }
-    }
-
     public static bool HasChanged(ArtifactTarget target)
     {
         var info = new DirectoryInfo(target.Directory);
