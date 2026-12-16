@@ -1439,6 +1439,9 @@ internal static class Commands
 
     public static int Prune(Args args)
     {
+        if (args.Has("toolchains") || args.Has("unused-toolchains"))
+            return PruneToolchains(args);
+
         var store = Store();
         var snapshot = store.Load();
         if (snapshot is null) return RequireScan();
@@ -1608,6 +1611,142 @@ internal static class Commands
         if (run.Error is not null) Out.Line(Out.RedText(run.Error));
         return run.Succeeded ? 0 : 1;
     }
+
+    private static int PruneToolchains(Args args)
+    {
+        if (args.Has("artifact") || args.Has("older-than") || args.Has("project"))
+            return Usage("--toolchains cannot be combined with --project, --artifact or --older-than");
+
+        var forceRequested = args.Has("force");
+        var projectList = args.Value("projects") ?? args.Value("force-projects");
+        List<string>? forceProjects = null;
+        if (!string.IsNullOrWhiteSpace(projectList) && projectList != "true")
+        {
+            if (!forceRequested)
+                return Usage("--projects requires --force; a forced override must explicitly list every affected project.");
+            forceProjects = projectList
+                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
+        if (forceRequested && (forceProjects is null || forceProjects.Count == 0))
+            return Usage("--force requires --projects NAME[,NAME] listing every affected project.");
+
+        var store = Store();
+        var snapshot = store.Load();
+        if (snapshot is null) return RequireScan();
+
+        var plan = ToolchainPrunePlanner.Build(MachineView.Build(snapshot), forceProjects);
+
+        if (args.Json && !args.Has("apply"))
+        {
+            JsonOut.Write(plan);
+            return 0;
+        }
+
+        if (args.Json && args.Has("apply"))
+        {
+            if (!args.Has("yes"))
+                return Usage("Refusing to prune toolchains without --yes.");
+            if (!string.Equals(args.Value("plan"), plan.Plan, StringComparison.OrdinalIgnoreCase))
+                return Usage("The toolchain prune plan is missing or has changed. Review it again and provide --plan TOKEN.");
+            var applied = ToolchainPruneExecution.Apply(store, forceProjects, plan.Plan);
+            JsonOut.Write(applied);
+            return applied.Succeeded ? 0 : 1;
+        }
+
+        Out.Line();
+        Out.Line("  " + Out.BoldText("toolchain prune"));
+        if (plan.IsEmpty)
+        {
+            Out.Line("  " + Out.GreenText("Nothing to prune."));
+        }
+        else
+        {
+            var runnable = plan.Steps.Count(step => !step.Manual);
+            var manual = plan.Steps.Count(step => step.Manual);
+            Out.Line($"  {plan.Steps.Count} healthy, non-stale toolchain{(plan.Steps.Count == 1 ? "" : "s")}" +
+                     $"  ·  {runnable} runnable  ·  {manual} manual");
+            Out.Line("  plan " + plan.Plan);
+            Out.Line();
+
+            var table = new Table("TOOL", "VERSION", "MANAGER", "DISK", "ACTION", "PATH");
+            foreach (var step in plan.Steps)
+                table.Add(
+                    step.Tool.PadRight(8),
+                    step.Version.PadRight(14),
+                    (string.IsNullOrWhiteSpace(step.Manager) ? "—" : step.Manager).PadRight(12),
+                    HumanBytes.Format(step.DiskBytes).PadRight(8),
+                    (step.Manual ? "manual: " : "run: ") + step.Display,
+                    Out.DimText(Format.Path(step.Path, 48)));
+            table.Write();
+
+            foreach (var step in plan.Steps.Where(step => step.AffectedProjects.Count > 0))
+                Out.Line("    " + Out.YellowText("forced ") + step.Tool + " " + step.Version +
+                         " affects: " + string.Join(", ", step.AffectedProjects));
+            if (plan.Steps.Any(step => step.DiskBytes is null))
+                Out.Line(Out.DimText("  Run devtools scan --measure to record disk bytes for unmeasured toolchains."));
+        }
+
+        if (plan.Refused.Count > 0)
+        {
+            Out.Line();
+            Out.Line("  " + Out.BoldText("kept by interlock"));
+            var refused = new Table("TOOL", "VERSION", "MANAGER", "REASON", "AFFECTED PROJECTS", "PATH");
+            foreach (var refusal in plan.Refused)
+                refused.Add(
+                    refusal.Tool.PadRight(8),
+                    refusal.Version.PadRight(14),
+                    (string.IsNullOrWhiteSpace(refusal.Manager) ? "—" : refusal.Manager).PadRight(12),
+                    refusal.Reason,
+                    refusal.AffectedProjects.Count == 0 ? Out.DimText("—") : string.Join(", ", refusal.AffectedProjects),
+                    Out.DimText(Format.Path(refusal.Path, 48)));
+            refused.Write();
+            if (plan.Refused.Any(refusal => refusal.Reason == "referenced by active project"))
+                Out.Line(Out.DimText("  A referenced toolchain needs --force --projects NAME[,NAME] naming every affected project."));
+        }
+
+        Out.Line();
+        if (!args.Has("apply"))
+        {
+            Out.Line(Out.DimText("  dry run - nothing was executed."));
+            if (!plan.IsEmpty)
+                Out.Line(Out.DimText("  Repeat with the same filters and add --apply --yes --plan " + plan.Plan));
+            return 0;
+        }
+
+        if (!args.Has("yes"))
+        {
+            Out.Line(Out.RedText("Refusing to prune toolchains without --yes."));
+            return 2;
+        }
+
+        if (!string.Equals(args.Value("plan"), plan.Plan, StringComparison.OrdinalIgnoreCase))
+        {
+            Out.Line(Out.RedText("The toolchain prune plan is missing or has changed. Review the current plan and use its --plan value."));
+            return 2;
+        }
+
+        var result = ToolchainPruneExecution.Apply(store, forceProjects, plan.Plan);
+        foreach (var item in result.Items)
+        {
+            var outcome = item.Outcome switch
+            {
+                "ok" => Out.GreenText("ok      "),
+                "manual" => Out.YellowText("manual  "),
+                _ => Out.RedText("failed  ")
+            };
+            Out.Line($"    {outcome} {item.Tool} {item.Version} ({item.Manager})  {item.Message}");
+        }
+        if (result.Error is not null) Out.Line(Out.RedText(result.Error));
+        if (result.Succeeded && result.Items.Count > 0)
+            Out.Line(Out.DimText(result.Items.Any(item => item.Outcome == "manual")
+                ? "  Run devtools scan to refresh the index after any manual steps are completed."
+                : "  Run devtools scan to refresh the index."));
+        return result.Succeeded ? 0 : 1;
+    }
+
 
     // ---------------------------------------------------------------- disk
 
@@ -2485,6 +2624,9 @@ internal static class Commands
         Out.Line("    devtools prune              plan artifact cleanup (dry run)");
         Out.Line("      --project PATH --artifact NAME --older-than DAYS --measure");
         Out.Line("      --apply --yes --plan TOKEN  move the reviewed targets to trash");
+        Out.Line("      --toolchains [--force --projects NAME[,NAME]]");
+        Out.Line("                                  plan unused toolchain removal through owning managers");
+        Out.Line("      --apply --yes --plan TOKEN  run the reviewed uninstalls; others stay manual");
         Out.Line("    devtools pin --tool <tool> --version <v> [PATH]   create or update one project's native pin file (dry run)");
         Out.Line("      --apply --yes --plan TOKEN  write the reviewed pin file");
         Out.Line("      supported: node · deno · python · jdk · ruby · dotnet · rust");
