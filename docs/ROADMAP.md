@@ -83,7 +83,7 @@ No batch is considered done from a sub-agent summary alone.
 |---|---|---|
 | #17 | Full Gradle version-catalog resolution | Queued |
 | #18 | Expand lockfile vulnerability audit coverage | Queued |
-| #19 | Dockerfile and devcontainer drift comparison | In implementation |
+| #19 | Dockerfile and devcontainer drift comparison | Done in `b315bc9` |
 | #20 | Erlang inventory and requirements | In implementation |
 | #21 | Winget ownership detection and Python.org update route | In implementation |
 | #22 | Changelog/release-note links for outdated toolchains | Done in `ba9fa47` |
