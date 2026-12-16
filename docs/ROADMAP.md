@@ -66,8 +66,8 @@ No batch is considered done from a sub-agent summary alone.
 | Issue | Gap | Status |
 |---|---|---|
 | #11 | Single-project pin/unpin creation | In implementation |
-| #12 | Prune unused toolchains through owning managers | Queued |
-| #13 | Opt-in package-cache cleaning | Queued |
+| #12 | Prune unused toolchains through owning managers | In implementation |
+| #13 | Opt-in package-cache cleaning | In implementation |
 | #14 | Execute undo/rollback where managers support it | Queued |
 | #15 | Sync/import committed `devtools.lock` | Queued |
 
