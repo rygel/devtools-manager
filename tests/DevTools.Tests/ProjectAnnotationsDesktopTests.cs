@@ -5,6 +5,7 @@ using Avalonia.Interactivity;
 using Avalonia.VisualTree;
 using DevTools.Core.Model;
 using DevTools.Desktop;
+using DevTools.Providers;
 using DevTools.Store;
 using Xunit;
 

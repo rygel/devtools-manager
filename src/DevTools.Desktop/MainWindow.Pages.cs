@@ -607,18 +607,16 @@ public sealed partial class MainWindow
                 if (environment.Distribution is null)
                 {
                     if (_view is null) { _status.Text = "Scan local roots before planning a migration."; return; }
-                    var projects = _view.Snapshot.Projects.Where(project => !project.Stale).ToArray();
-                    var plan = await Task.Run(() => MigrationPlanner.Plan(projects, options));
+                    var plan = await PlanLocalMigrationAsync(_view, options);
                     _migrationToken = plan.Fingerprint;
                     count = plan.Edits.Count;
-                    rows = plan.Edits.Select(edit => MakeEdit(edit.ProjectName, edit.FullPath, edit.Change, edit.Before, edit.After))
-                        .Concat(plan.Skipped.Select(MakeSkipped)).ToArray();
+                    rows = MigrationRows(plan);
                 }
                 else
                 {
                     var remote = await Task.Run(() => new WslSnapshots().MigrationPlan(environment.Distribution, options));
                     if (remote.Plan is null) { _status.Text = remote.Error ?? "Could not read the WSL plan."; return; }
-                    _migrationToken = remote.Plan.Token;
+                    _migrationToken = remote.Plan.Plan;
                     _migrationDistribution = environment.Distribution;
                     count = remote.Plan.Edits.Count;
                     rows = remote.Plan.Edits.Select(edit => MakeEdit(edit.Project, edit.Path, edit.Change, edit.Before, edit.After))
@@ -647,8 +645,7 @@ public sealed partial class MainWindow
             {
                 if (distribution is null)
                 {
-                    var result = await Task.Run(() => MigrationExecution.Apply(_store, options, token));
-                    _status.Text = (result.Error ?? $"Updated {result.Items.Count} files; rescan to refresh the index.") + " Backups: " + result.BackupDirectory;
+                    _status.Text = (await ApplyLocalMigrationAsync(options, token)).Message;
                 }
                 else
                 {
@@ -691,6 +688,24 @@ public sealed partial class MainWindow
     }
 
     private readonly TextBlock MigrationEmpty = new();
+
+    /// <summary>Plans a migration of the local index; <see cref="MigrationOptions.ProjectPaths"/> narrows it to a selection.</summary>
+    private static Task<MigrationPlan> PlanLocalMigrationAsync(MachineView view, MigrationOptions options) =>
+        Task.Run(() => MigrationPlanner.Plan(view.Snapshot.Projects, options));
+
+    /// <summary>Applies a reviewed local migration with the options it was planned with.</summary>
+    private async Task<(bool Succeeded, string Message)> ApplyLocalMigrationAsync(MigrationOptions options, string token)
+    {
+        var result = await Task.Run(() => MigrationExecution.Apply(_store, options, confirmed: true, token));
+        return result.Succeeded
+            ? (true, $"Updated {result.Items.Count} files; rescan to refresh the index." +
+                     (result.BackupDirectory is null ? "" : " Backups: " + result.BackupDirectory))
+            : (false, result.Error ?? "The migration failed.");
+    }
+
+    private static EditRow[] MigrationRows(MigrationPlan plan) =>
+        plan.Edits.Select(edit => MakeEdit(edit.ProjectName, edit.FullPath, edit.Change, edit.Before, edit.After))
+            .Concat(plan.Skipped.Select(MakeSkipped)).ToArray();
 
     private static EditRow MakeEdit(string project, string path, string change, string before, string after) =>
         new(project, path, change, before, after, false, $"{project} — {path}\n{change}\nBEFORE:\n{before}\nAFTER:\n{after}");

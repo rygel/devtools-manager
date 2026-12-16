@@ -13,12 +13,15 @@ public static class UpdatePlanner
     /// <summary>Builds the plan for the installed toolchains, optionally for a single tool.</summary>
     /// <param name="releases">Cached release data. When given, each step records whether a newer release exists.</param>
     /// <param name="outdatedOnly">Keep only steps whose toolchain is known to be outdated. Tools with no release data are left out.</param>
+    /// <param name="plugins">Plugin manifests whose update templates apply to the toolchains they manage; defaults to the user's plugins.</param>
     public static InstallPlan Build(MachineView view, string? onlyTool = null,
-        IReadOnlyDictionary<ToolKind, IReadOnlyList<EolCycle>>? releases = null, bool outdatedOnly = false) =>
-        Build(view.Snapshot.Toolchains, onlyTool, name => PathSolver.Which(name) is not null, releases, outdatedOnly);
+        IReadOnlyDictionary<ToolKind, IReadOnlyList<EolCycle>>? releases = null, bool outdatedOnly = false, PluginCatalog? plugins = null) =>
+        Build(view.Snapshot.Toolchains, onlyTool, name => PathSolver.Which(name) is not null, releases, outdatedOnly,
+            plugins ?? PluginCatalog.LoadDefault());
 
     internal static InstallPlan Build(IEnumerable<Toolchain> installed, string? onlyTool, Func<string, bool> onPath,
-        IReadOnlyDictionary<ToolKind, IReadOnlyList<EolCycle>>? releases = null, bool outdatedOnly = false)
+        IReadOnlyDictionary<ToolKind, IReadOnlyList<EolCycle>>? releases = null, bool outdatedOnly = false,
+        PluginCatalog? plugins = null)
     {
         var steps = new List<PlannedStep>();
         var byKey = new Dictionary<string, PlannedStep>(StringComparer.Ordinal);
@@ -32,7 +35,7 @@ public static class UpdatePlanner
                 continue;
 
             var freshness = releases is null ? null : FreshnessAssessor.Assess(releases, toolchain);
-            foreach (var step in StepsFor(toolchain, onPath))
+            foreach (var step in StepsFor(toolchain, onPath, plugins))
             {
                 if (freshness is { State: not FreshnessState.Unknown })
                 {
@@ -65,6 +68,7 @@ public static class UpdatePlanner
                     target = step;
                 }
                 target.Installs.Add($"{toolchain.Version} at {toolchain.Path} (manager {toolchain.Manager ?? "unknown"})");
+                target.Reverse.Add(VersionManagers.Reinstall(toolchain, plugins));
             }
         }
 
@@ -79,90 +83,14 @@ public static class UpdatePlanner
         };
     }
 
-    internal static IEnumerable<PlannedStep> StepsFor(Toolchain t, Func<string, bool> onPath)
+    internal static IEnumerable<PlannedStep> StepsFor(Toolchain t, Func<string, bool> onPath, PluginCatalog? plugins = null)
     {
-        var manager = (t.Manager ?? "").ToLowerInvariant();
-        var tool = ToolKinds.Display(t.Tool);
-        var major = Segment(t.Version, 1);
-        var minor = Segment(t.Version, 2);
+        if (string.Equals(t.Manager, "system", StringComparison.OrdinalIgnoreCase))
+            return SystemSteps(t, ToolKinds.Display(t.Tool), Segment(t.Version, 1), onPath);
 
-        switch (manager)
-        {
-            case "fnm" when t.Tool == ToolKind.Node:
-                yield return Run(t, $"latest Node {major}.x", "fnm", ["install", major]);
-                break;
-
-            case "volta" when t.Tool == ToolKind.Node:
-                // `volta install` also makes the version the default, which is how Volta documents installing.
-                yield return Run(t, $"latest Node {major}.x (becomes the Volta default)", "volta", ["install", $"node@{major}"]);
-                break;
-
-            case "nvm" when t.Tool == ToolKind.Node:
-                yield return Manual(t, "latest Node",
-                    "nvm is a shell function, so run it in a shell where nvm is loaded: nvm ls-remote, then nvm install <version> (or nvm install --lts)");
-                break;
-
-            case "nvm-windows" when t.Tool == ToolKind.Node:
-                yield return Manual(t, "latest Node",
-                    "In an elevated shell: nvm list available, then nvm install <version> (or nvm install lts), then nvm use <version>");
-                break;
-
-            case "corepack" when t.Tool is ToolKind.Pnpm or ToolKind.Yarn:
-                yield return Run(t, "latest " + tool, "corepack", ["install", "-g", tool]);
-                break;
-
-            case "asdf":
-            {
-                var plugin = t.Tool == ToolKind.Node ? "nodejs" : tool;
-                var prefix = t.Tool is ToolKind.Node or ToolKind.Deno or ToolKind.Jdk ? major : minor;
-                yield return Run(t, "refresh the " + plugin + " plugin", "asdf", ["plugin", "update", plugin]);
-                yield return Run(t, $"latest {tool} {prefix}", "asdf", ["install", plugin, $"latest:{prefix}"]);
-                break;
-            }
-
-            case "mise":
-                yield return Run(t, "latest within the configured range", "mise", ["upgrade", MiseName(t.Tool)]);
-                break;
-
-            case "sdkman":
-                yield return Manual(t, "latest " + tool,
-                    $"sdk is a shell function (source ~/.sdkman/bin/sdkman-init.sh first): sdk upgrade {SdkmanCandidate(t.Tool)}");
-                break;
-
-            case "dvm" when t.Tool == ToolKind.Deno:
-                yield return Run(t, "latest Deno", "dvm", ["install"]);
-                break;
-
-            case "pyenv":
-                yield return Manual(t, "latest Python",
-                    "pyenv update (needs the pyenv-update plugin; on pyenv-win it refreshes the version list), pyenv install -l, then pyenv install <version>");
-                break;
-
-            case "uv" when t.Tool == ToolKind.Python:
-                yield return Run(t, $"latest Python {minor}", "uv", ["python", "upgrade", minor]);
-                break;
-
-            case "rustup":
-                yield return Run(t, "latest toolchains and rustup", "rustup", ["update"]);
-                break;
-
-            case "rbenv":
-                yield return Manual(t, "latest Ruby",
-                    "Update ruby-build (brew upgrade ruby-build, or git -C \"$(rbenv root)\"/plugins/ruby-build pull), then rbenv install --list, rbenv install <version>, rbenv global <version>");
-                break;
-
-            case "tfenv":
-                yield return Run(t, "latest Terraform", "tfenv", ["install", "latest"]);
-                break;
-
-            case "zvm":
-                yield return Run(t, "latest stable Zig (becomes the active version)", "zvm", ["i", "stable"]);
-                break;
-
-            case "system":
-                foreach (var step in SystemSteps(t, tool, major, onPath)) yield return step;
-                break;
-        }
+        return VersionManagers.Update(t, plugins).Select(command => command.Runnable
+            ? Run(t, command.Description, command.FileName!, command.Arguments)
+            : Manual(t, command.Description, command.Instruction ?? command.Display)).ToList();
     }
 
     /// <summary>
@@ -288,7 +216,7 @@ public static class UpdatePlanner
         _ => Manual(t, $"latest {tool}", $"owned by {owner.Manager}; update it with that manager")
     };
 
-    private static PlannedStep Run(Toolchain t, string target, string file, string[] args) => new()
+    private static PlannedStep Run(Toolchain t, string target, string file, IReadOnlyList<string> args) => new()
     {
         Tool = ToolKinds.Display(t.Tool),
         Version = target,
@@ -328,17 +256,4 @@ public static class UpdatePlanner
 
         return $"{major}.{minor}";
     }
-
-    private static string MiseName(ToolKind tool) => tool switch
-    {
-        ToolKind.Jdk => "java",
-        ToolKind.Node => "node",
-        _ => ToolKinds.Display(tool)
-    };
-
-    private static string SdkmanCandidate(ToolKind tool) => tool switch
-    {
-        ToolKind.Jdk => "java",
-        _ => ToolKinds.Display(tool)
-    };
 }

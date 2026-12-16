@@ -48,6 +48,15 @@ public sealed class PluginManifest
     public IReadOnlyList<string>? Pin { get; init; }
     public IReadOnlyList<string>? Activate { get; init; }
 
+    /// <summary>Moves an installed version to the newest release; <c>{version}</c> is the installed version.</summary>
+    public IReadOnlyList<string>? Update { get; init; }
+
+    /// <summary>Removes one installed version.</summary>
+    public IReadOnlyList<string>? Uninstall { get; init; }
+
+    /// <summary>Makes one installed version the manager's global default.</summary>
+    public IReadOnlyList<string>? Default { get; init; }
+
     public string SourcePath { get; init; } = "";
 
     public bool HasInstall => Install is not null;
@@ -110,6 +119,18 @@ public sealed class PluginManifest
         return Render(Activate, RequireVersion(version), ToolDisplay, root ?? PrimaryRoot);
     }
 
+    public IReadOnlyList<string> RenderUpdate(string version) => RenderVerb(Update, "update", version);
+
+    public IReadOnlyList<string> RenderUninstall(string version) => RenderVerb(Uninstall, "uninstall", version);
+
+    public IReadOnlyList<string> RenderDefault(string version) => RenderVerb(Default, "default", version);
+
+    private IReadOnlyList<string> RenderVerb(IReadOnlyList<string>? template, string key, string version)
+    {
+        if (template is null) throw new InvalidOperationException($"This manifest does not declare a {key} template.");
+        return Render(template, RequireVersion(version), ToolDisplay, PrimaryRoot);
+    }
+
     public string PinHint(string version) => Pin is null ? "" : FormatCommand(RenderPin(version));
 
     public string ActivateHint(string version) => Activate is null ? "" : FormatCommand(RenderActivate(version));
@@ -117,7 +138,7 @@ public sealed class PluginManifest
     private static string RequireVersion(string version)
     {
         if (string.IsNullOrWhiteSpace(version))
-            throw new ArgumentException("A version is required to render an install, pin or activate template.", nameof(version));
+            throw new ArgumentException("A version is required to render a command template.", nameof(version));
 
         return version;
     }
@@ -220,7 +241,7 @@ public static class PluginManifestParser
     {
         "schema", "id", "tool", "display_name", "description", "manager",
         "roots", "dirname_pattern", "probe", "probe_pattern",
-        "install", "install_requires_network", "pin", "activate"
+        "install", "install_requires_network", "pin", "activate", "update", "uninstall", "default"
     };
 
     private static readonly Regex IdPattern = new(@"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", RegexOptions.CultureInvariant | RegexOptions.Compiled);
@@ -384,6 +405,18 @@ public static class PluginManifestParser
         if (values.TryGetValue("activate", out var activateEntry))
             activate = ParseTemplate(activateEntry.Value, activateEntry.Line, "activate", allowVersion: true, errors);
 
+        IReadOnlyList<string>? update = null;
+        if (values.TryGetValue("update", out var updateEntry))
+            update = ParseTemplate(updateEntry.Value, updateEntry.Line, "update", allowVersion: true, errors);
+
+        IReadOnlyList<string>? uninstall = null;
+        if (values.TryGetValue("uninstall", out var uninstallEntry))
+            uninstall = ParseTemplate(uninstallEntry.Value, uninstallEntry.Line, "uninstall", allowVersion: true, errors);
+
+        IReadOnlyList<string>? setDefault = null;
+        if (values.TryGetValue("default", out var defaultEntry))
+            setDefault = ParseTemplate(defaultEntry.Value, defaultEntry.Line, "default", allowVersion: true, errors);
+
         if (errors.Count > 0)
             return Failure(errors, sourcePath);
 
@@ -404,6 +437,9 @@ public static class PluginManifestParser
             InstallRequiresNetwork = installRequiresNetwork,
             Pin = pin,
             Activate = activate,
+            Update = update,
+            Uninstall = uninstall,
+            Default = setDefault,
             SourcePath = sourcePath
         };
 

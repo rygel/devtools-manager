@@ -2,56 +2,87 @@ using DevTools.Providers;
 
 namespace DevTools.Store;
 
-/// <summary>Runs reviewed package-cache cleanup under the store lock and records every step in the audit log.</summary>
+/// <summary>
+/// Applies a reviewed package-cache cleanup through the <see cref="ActionExecutor"/>. Documented clean
+/// commands run as commands; other caches go to the trash; everything else is recorded as manual or refused.
+/// Each entry is rechecked against the known cache locations before anything runs.
+/// </summary>
 public static class CacheCleanupExecution
 {
     public static CacheCleanupResult Apply(SqliteStore store, bool confirmed, string? planToken,
-        CacheCleanupContext? context = null, IProcessRunner? runner = null, ICacheTrash? trash = null,
-        CancellationToken cancellationToken = default)
+        CacheCleanupContext? context = null, ActionPorts? ports = null, CancellationToken cancellationToken = default)
     {
-        using var operationLock = store.TryAcquireScanLock();
-        if (operationLock is null) return new(false, planToken ?? "", [], "Another operation is using this index.");
-        if (!confirmed) return new(false, planToken ?? "", [], "Refusing to clean package caches without --yes.");
-
-        var effectiveContext = context ?? new CacheCleanupContext();
-        var effectiveRunner = runner ?? ProcessRunner.Shared;
-        var effectiveTrash = trash ?? (effectiveContext.TrashAvailable ? new PlatformCacheTrash(effectiveRunner) : null);
-        var token = planToken ?? "";
-        return CacheCleanup.Apply(planToken, effectiveContext, effectiveRunner, effectiveTrash,
-            (action, target, detail, outcome, reversible) => store.AppendAudit(new AuditEntry
+        context ??= new CacheCleanupContext();
+        IReadOnlyList<CachePlanEntry> entries = [];
+        var run = ActionExecutor.Apply(store, new ActionRequest
+        {
+            Title = "cache cleanup",
+            Token = planToken,
+            Confirmed = confirmed,
+            Plan = _ =>
             {
-                PlanId = token,
-                Action = action,
-                Target = target,
-                Detail = detail,
-                Outcome = outcome,
-                Reversible = reversible
-            }), cancellationToken);
+                var plan = CacheCleanup.Plan(context, cancellationToken);
+                entries = plan.Entries;
+                return new ActionPlan
+                {
+                    Token = plan.Token,
+                    StopOnFailure = false,
+                    Steps = entries.Select(entry => Step(entry, context)).ToList()
+                };
+            }
+        }, ports, cancellationToken);
+
+        var items = run.Items.Select((item, index) =>
+        {
+            var entry = entries[index];
+            var executed = item.Step is CommandStep or TrashStep && item.Outcome != ActionOutcomes.Refused;
+            var succeeded = item.Outcome is ActionOutcomes.Ok or ActionOutcomes.Trashed or ActionOutcomes.Skipped or ActionOutcomes.Manual;
+            return new CacheCleanupStepResult(entry.Tool, entry.Path, entry.Action, executed, succeeded, item.Outcome, item.Message);
+        }).ToList();
+        return new(run.Succeeded, run.Token, items, run.Error);
     }
-}
 
-/// <summary>Uses the same per-platform trash mechanisms as artifact pruning.</summary>
-public sealed class PlatformCacheTrash(IProcessRunner runner) : ICacheTrash
-{
-    public void Move(string path)
+    private static ActionStep Step(CachePlanEntry entry, CacheCleanupContext context)
     {
-        if (OperatingSystem.IsWindows())
+        RecordStep Record(string outcome, string message) => new()
         {
-            Microsoft.VisualBasic.FileIO.FileSystem.DeleteDirectory(path,
-                Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs,
-                Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
-            return;
-        }
+            Action = "cache-clean", Target = entry.Path, Detail = entry.Tool + ": " + entry.DisplayCommand,
+            Outcome = outcome, Message = message
+        };
 
-        if (OperatingSystem.IsMacOS())
+        if (!CacheCleanup.IsKnownCachePath(entry.Path, context))
+            return Record(ActionOutcomes.Refused, "Refused: path is outside the known cache locations.");
+        if (!entry.Present)
         {
-            MacTrash.Shared.Move(path);
-            return;
+            var refused = !entry.Safe || entry.Action == CacheCleanupAction.Refused;
+            return Record(refused ? ActionOutcomes.Refused : ActionOutcomes.Skipped, entry.SafetyError ?? "Not present.");
         }
+        if (!entry.Safe || entry.Action == CacheCleanupAction.Refused)
+            return Record(ActionOutcomes.Refused, entry.SafetyError ?? "Refused: unsafe cache location.");
 
-        var gio = PathSolver.Which("gio")
-            ?? throw new IOException("Recoverable deletion is unavailable: gio was not found.");
-        var result = runner.Run(gio, ["trash", "--", path], TimeSpan.FromMinutes(2));
-        if (!result.Succeeded) throw new IOException(result.Error ?? result.Combined.Trim());
+        switch (entry.Action)
+        {
+            case CacheCleanupAction.Manual:
+                return Record(ActionOutcomes.Manual, entry.Instruction);
+            case CacheCleanupAction.Command when entry.FileName is null:
+                return Record(ActionOutcomes.Refused, "Refused: the planned command is missing.");
+            case CacheCleanupAction.Command:
+                return new CommandStep
+                {
+                    Action = "cache-clean", Target = entry.Path, Detail = entry.Tool + ": " + entry.DisplayCommand,
+                    FileName = entry.FileName, Arguments = entry.Arguments
+                };
+            case CacheCleanupAction.Trash:
+                return new TrashStep
+                {
+                    Action = "cache-clean", Target = entry.Path, Detail = entry.Tool + ": move cache root to trash",
+                    Reversible = true,
+                    Guard = () => PathSafety.HasLinkAllowMissing(entry.Path, context.FileSystem.GetAttributes)
+                        ? "Refused: cache root is a symbolic link or reparse point."
+                        : null
+                };
+            default:
+                return Record(ActionOutcomes.Refused, "Refused: unsupported cache action.");
+        }
     }
 }

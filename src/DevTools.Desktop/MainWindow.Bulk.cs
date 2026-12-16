@@ -49,7 +49,6 @@ public sealed partial class MainWindow
     private StackPanel? _bulkPanel;
     private string? _bulkMigrationToken;
     private MigrationOptions? _bulkMigrationOptions;
-    private string[]? _bulkMigrationProjectPaths;
     private bool _bulkMigrationCanApply;
     private string? _bulkCleanupToken;
     private List<BulkCleanupSite> _bulkCleanupSites = [];
@@ -205,7 +204,6 @@ public sealed partial class MainWindow
     {
         _bulkMigrationToken = null;
         _bulkMigrationOptions = null;
-        _bulkMigrationProjectPaths = null;
         _bulkMigrationCanApply = false;
         _bulkMigrationEdits.ItemsSource = Array.Empty<EditRow>();
         _bulkMigrationSummary.Text = "";
@@ -246,31 +244,29 @@ public sealed partial class MainWindow
             return;
         }
         var staleCount = selected.Count(row => row.View.Project.Stale);
-        var projects = selected.Select(row => row.View.Project)
-            .Where(project => project.State == ProjectState.Active && !project.Stale)
-            .ToList();
-        if (projects.Count == 0)
+        var projects = selected.Select(row => row.View.Project).Where(project => project.IsCurrent).ToList();
+        if (projects.Count == 0 || _view is not { } view)
         {
             _status.Text = staleCount > 0
                 ? "The selected projects are stale; rescan before migrating."
                 : "Select at least one active local project for bulk migration.";
             return;
         }
-        var options = new MigrationOptions { Tool = tool, Target = version, IncludeRanges = _bulkMigrationRanges.IsChecked == true };
+        var options = new MigrationOptions
+        {
+            Tool = tool, Target = version, IncludeRanges = _bulkMigrationRanges.IsChecked == true,
+            ProjectPaths = projects.Select(project => project.Path).ToArray()
+        };
         _bulkBusy = true;
         UpdateBulkControls();
         try
         {
-            var plan = await Task.Run(() => MigrationPlanner.Plan(projects, options));
+            var plan = await PlanLocalMigrationAsync(view, options);
             if (_disposed) return;
             _bulkMigrationOptions = options;
-            _bulkMigrationProjectPaths = projects.Select(project => project.Path).ToArray();
             _bulkMigrationToken = plan.Fingerprint;
             _bulkMigrationCanApply = plan.Edits.Count > 0;
-            _bulkMigrationEdits.ItemsSource = plan.Edits
-                .Select(edit => MakeEdit(edit.ProjectName, edit.FullPath, edit.Change, edit.Before, edit.After))
-                .Concat(plan.Skipped.Select(MakeSkipped))
-                .ToArray();
+            _bulkMigrationEdits.ItemsSource = MigrationRows(plan);
             _bulkMigrationSummary.Text = (plan.Edits.Count == 1 ? "1 file will change" : plan.Edits.Count + " files will change") +
                                          $" across {plan.ProjectsAffected} project{(plan.ProjectsAffected == 1 ? "" : "s")}" +
                                          (plan.Skipped.Count > 0 ? $"  ·  {plan.Skipped.Count} skipped" : "") +
@@ -291,27 +287,18 @@ public sealed partial class MainWindow
 
     private async Task ApplyBulkMigrationAsync()
     {
-        if (_bulkBusy || _bulkMigrationToken is null || _bulkMigrationOptions is null ||
-            _bulkMigrationProjectPaths is null || !_bulkMigrationCanApply) return;
+        if (_bulkBusy || _bulkMigrationToken is null || _bulkMigrationOptions is null || !_bulkMigrationCanApply) return;
         var token = _bulkMigrationToken;
         var options = _bulkMigrationOptions;
-        var projectPaths = _bulkMigrationProjectPaths;
         _bulkBusy = true;
         UpdateBulkControls();
         try
         {
-            var result = await Task.Run(() => MigrationExecution.Apply(_store, options, token, projectPaths));
+            var (succeeded, message) = await ApplyLocalMigrationAsync(options, token);
             if (_disposed) return;
             InvalidateBulkMigration();
-            if (result.Succeeded)
-            {
-                LoadSnapshot();
-                _status.Text = $"Updated {result.Items.Count} files; rescan to refresh the index. Backups: {result.BackupDirectory}";
-            }
-            else
-            {
-                _status.Text = result.Error ?? "Bulk migration failed.";
-            }
+            if (succeeded) LoadSnapshot();
+            _status.Text = message;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
         {
@@ -338,9 +325,7 @@ public sealed partial class MainWindow
             _status.Text = "Select at least one local project to review bulk cleanup targets.";
             return;
         }
-        var projects = selected.Select(row => row.View.Project)
-            .Where(project => project.State == ProjectState.Active && !project.Stale)
-            .ToList();
+        var projects = selected.Select(row => row.View.Project).Where(project => project.IsCurrent).ToList();
         if (projects.Count == 0)
         {
             _status.Text = "The selected projects are stale; rescan before planning cleanup.";
@@ -355,7 +340,7 @@ public sealed partial class MainWindow
             var targets = await Task.Run(() => ArtifactCleanup.Plan(projects, measure: true, cancellationToken: cancellation));
             if (_disposed) return;
             var rows = targets.Select(target => MakeCleanup(target, null, target.Project.Path, null,
-                target.Directory, target.SizeBytes, !ArtifactCleanup.HasUnsafePath(target.Directory))).ToArray();
+                target.Directory, target.SizeBytes, !PathSafety.HasLink(target.Directory))).ToArray();
             _bulkCleanupTargets.ItemsSource = rows;
             var combined = ArtifactCleanup.Fingerprint(targets);
             _bulkCleanupToken = combined;
@@ -411,7 +396,7 @@ public sealed partial class MainWindow
         {
             foreach (var site in sites)
             {
-                var siteResult = await Task.Run(() => CleanupExecution.Apply(_store, site.ProjectPath, null, null, site.Fingerprint));
+                var siteResult = await Task.Run(() => CleanupExecution.Apply(_store, site.ProjectPath, null, null, confirmed: true, site.Fingerprint));
                 if (_disposed) return;
                 moved += siteResult.Items.Count(item => item.Moved);
                 if (siteResult.Error is not null)

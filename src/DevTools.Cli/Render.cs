@@ -1,5 +1,4 @@
-using System.Text.Json;
-using System.Text.Json.Serialization;
+using DevTools.Providers;
 
 namespace DevTools.Cli;
 
@@ -218,16 +217,9 @@ public sealed class Table
     }
 }
 
+/// <summary>Writes the CLI's JSON with the serializer its readers use (<see cref="CliJson"/>).</summary>
 public static class JsonOut
 {
-    private static readonly JsonSerializerOptions Options = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        WriteIndented = true,
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
-        Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) }
-    };
-
     public static void Write<T>(T value) =>
-        Console.WriteLine(JsonSerializer.Serialize(value, Options));
+        Console.WriteLine(CliJson.Serialize(value));
 }

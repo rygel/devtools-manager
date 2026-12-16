@@ -199,7 +199,7 @@ public sealed class PinPlannerTests : IDisposable
         var path = Path.Combine(root, ".nvmrc");
         File.WriteAllText(path, "20.0.0\n");
 
-        var (ok, message) = MigrationExecutor.Apply(plan.Edit!, Path.Combine(_root, "backups"), "p");
+        var (ok, message, _) = MigrationExecutor.Apply(plan.Edit!, Path.Combine(_root, "backups"), "p");
 
         Assert.False(ok);
         Assert.Contains("appeared", message);
@@ -219,7 +219,7 @@ public sealed class PinPlannerTests : IDisposable
             CreatesFile = true
         };
 
-        var (ok, message) = MigrationExecutor.Apply(edit, Path.Combine(_root, "backups"), "p");
+        var (ok, message, _) = MigrationExecutor.Apply(edit, Path.Combine(_root, "backups"), "p");
 
         Assert.False(ok);
         Assert.Contains("escapes", message);

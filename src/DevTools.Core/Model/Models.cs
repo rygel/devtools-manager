@@ -322,6 +322,13 @@ public sealed class ProjectRecord
     [JsonIgnore]
     public bool IsActive => State == ProjectState.Active;
 
+    /// <summary>
+    /// Active and seen by the latest scan: the only projects a plan may change. A stale project's
+    /// files were unavailable, so its recorded state cannot be trusted for an edit or a deletion.
+    /// </summary>
+    [JsonIgnore]
+    public bool IsCurrent => IsActive && !Stale;
+
     /// <summary>The scanner could not interpret something. Drift is a finding about the project, not a parse failure.</summary>
     [JsonIgnore]
     public bool Incomplete => Diagnostics.Any(d => d.Severity != DiagnosticSeverity.Info && d.Code != DriftCode && d.Code != ContainerDriftCode);

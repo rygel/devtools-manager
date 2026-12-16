@@ -658,6 +658,12 @@ trait Provider {
 }
 ```
 
+**As built.** Discovery is `IToolchainProvider` per tool. The commands a version manager documents
+(install, update, uninstall, reinstall, set default) live together in one `VersionManager` entry per
+manager in `VersionManagers`; the planners for install, update, prune, global default and undo ask it
+for argv and hold no switch over manager names. A plugin manifest with command templates becomes one
+more entry.
+
 `EnvPatch` is the heart of shell integration: a provider returns
 `{ PATH_PREPEND: [..], JAVA_HOME: .. }` rather than executing a shell command, so
 `devtools env` composes multiple providers into one environment deterministically without
@@ -876,6 +882,33 @@ enum Step {
 }
 ```
 
+**As built.** `DevTools.Store/ActionPlan.cs` holds the typed steps (`CommandStep`, `EditFileStep`,
+`TrashStep`, `RestoreBackupStep`, `RemoveCreatedFileStep`, `RestoreTrashStep`, and `RecordStep`
+for outcomes that are only recorded). `ActionExecutor.Apply` is the one place that enforces the
+order every mutation follows: take the index lock, rebuild the plan from the saved index, refuse
+without confirmation or when the plan token differs, write a `started` audit entry before each
+step and its outcome after it, and stop when the audit log cannot be written. Each feature
+(install, update, migrate, pin, sync, global default, cleanup, cache clean, prune, undo) only
+builds its plan and maps the run to its own result type. Processes and the trash are reached
+through the `ActionPorts` (`IProcessRunner`, `ITrash`), so tests replace them with fakes.
+
+Every execution takes the confirmation and the reviewed token as arguments, so the executor is the
+only place that checks them. The CLI side is one gate too (`DevTools.Cli/Commands.Reviewed.cs`):
+each reviewed command supplies its plan (JSON, text, token) and its apply call, and the gate decides
+dry run versus apply, prints the apply command with the user's own filters, and writes every apply
+outcome as one `CliApplied` record (exit 0 succeeded, 1 a step failed, 2 refused). The JSON the CLI
+writes and the JSON the desktop reads back from a WSL distribution are the same records in
+`DevTools.Providers/CliContract.cs`, serialized with one `CliJson` option set; round-trip tests run
+the real CLI behind `WslSnapshots` so a renamed field fails a test.
+
+Scanning is one module as well: `DevTools.Store/IndexScan.cs` takes the index lock, merges a run's
+options with the stored configuration (roots, depth, symbolic links, measurement), falls back to the
+suggested default roots, scans against the previous snapshot and saves the snapshot and the roots it
+covers. `devtools scan`, `devtools watch` and the desktop Scan button all call it. Which Projects a
+plan may change is decided by the planners, not their callers: only a current project
+(`ProjectRecord.IsCurrent`: active and seen by the latest scan) is planned, and a user's selection
+travels in the plan's options (`MigrationOptions.ProjectPaths`) so the execution rebuilds the same plan.
+
 ### 10.2 Action catalogue (v1.1)
 
 | Action | Step kind | Safety |
@@ -924,6 +957,13 @@ running builds.
 Where the underlying manager supports it, `devtools undo <plan-id>` reverses: re-writes backups,
 uninstalls installed versions, restores trashed paths. Explicitly best-effort and labelled so in
 the UI; nothing is promised that the manager cannot deliver.
+
+**As built.** Undo reads only typed audit fields. A file edit's final entry records the exact
+backup path the executor wrote (it must lie under the store's `backups/` directory). An install
+records the manager's uninstall command; an update records the reinstall command of each version it
+replaced; a toolchain prune records the reinstall command. Each is an argv array or, for managers
+that are shell functions or have no documented command, a manual instruction. Trashed paths are
+looked up in the platform trash by path and time.
 
 ---
 
@@ -1098,6 +1138,7 @@ devtools shell [PATH] [--shell …]      # spawn interactive shell with env appl
 devtools toolchains [--tool node] [--unused] [--json]
 devtools install --plan                 # from `devtools doctor --json` output
 devtools pin --tool node --version 20.11.0 [PATH]
+devtools default --tool node --version 20.11.0 [--path P]   # manager's global default
 devtools prune [--unused-toolchains] [--artifacts] [--dry-run|--apply]
 devtools disk [--by project|toolchain|cache] [--json]
 devtools export [--format mise|sdkmanrc|devtools.lock|setup.md]

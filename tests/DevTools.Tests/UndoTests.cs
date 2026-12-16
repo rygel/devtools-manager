@@ -45,7 +45,7 @@ public sealed class UndoTests
         var options = new MigrationOptions { Tool = ToolKind.Node, Target = "24" };
         var plan = MigrationPlanner.Plan(snapshot.Projects, options);
         var edit = Assert.Single(plan.Edits);
-        var applied = MigrationExecution.Apply(store, options, plan.Fingerprint);
+        var applied = MigrationExecution.Apply(store, options, confirmed: true, plan.Fingerprint);
         Assert.True(applied.Succeeded, applied.Error);
         Assert.False(originalBytes.AsSpan().SequenceEqual(File.ReadAllBytes(file)));
         return (store, record, file, originalBytes, edit.After);
@@ -111,7 +111,7 @@ public sealed class UndoTests
             Assert.Equal("24.1.0\n", File.ReadAllText(file));
             Assert.Contains(store.ReadAudit(), entry => entry.Action == "undo" && entry.Outcome == "refused" &&
                                                         entry.Target == file &&
-                                                        entry.Detail!.Contains("changed", StringComparison.OrdinalIgnoreCase));
+                                                        entry.Message!.Contains("changed", StringComparison.OrdinalIgnoreCase));
         }
         finally
         {
@@ -208,29 +208,28 @@ public sealed class UndoTests
             var manualOriginal = Path.Combine(root, "local", "npm-cache");
             var now = DateTimeOffset.Now;
 
-            store.AppendAudit(Entry("", "prune-plan", "project", "started", "token1234567890ab", timestamp: now));
-            store.AppendAudit(Entry("", "prune", original, "trashed", "project", reversible: true, timestamp: now));
+            store.AppendAudit(Entry("prune0000001", "prune", original, "trashed", "project", reversible: true, timestamp: now));
             store.AppendAudit(Entry("cacheplan1234567", "cache-clean", manualOriginal, "trashed", "npm: moved to trash",
                 reversible: true, timestamp: now));
 
             var fake = new FakeTrash();
             fake.Map(original, trashed);
             fake.Manual(manualOriginal, "Restore " + manualOriginal + " manually from the test trash.");
-            var context = new UndoContext { Trash = fake };
+            var ports = new ActionPorts { Trash = fake };
 
             var summaries = UndoPlanner.ListPlans(store);
-            Assert.Contains(summaries, item => item.PlanId == "prune-token1234567890ab" && item.Undoable);
+            Assert.Contains(summaries, item => item.PlanId == "prune0000001" && item.Undoable);
             Assert.Contains(summaries, item => item.PlanId == "cacheplan1234567" && item.Undoable);
 
-            var prunePlan = UndoPlanner.Plan(store, "prune-token1234567890ab", context);
+            var prunePlan = UndoPlanner.Plan(store, "prune0000001", fake);
             Assert.Null(prunePlan.Error);
             var restore = Assert.Single(prunePlan.Steps);
             Assert.Equal(UndoStepKind.RestoreTrash, restore.Kind);
             Assert.Equal("planned", restore.Outcome);
             Assert.Equal(trashed, restore.TrashedPath);
 
-            var restored = UndoExecution.Apply(store, "prune-token1234567890ab", confirmed: true, prunePlan.Token,
-                context: context);
+            var restored = UndoExecution.Apply(store, "prune0000001", confirmed: true, prunePlan.Token,
+                ports: ports);
 
             Assert.True(restored.Succeeded, $"{restored.Error} | {string.Join("; ", restored.Items.Select(item => item.Outcome + ":" + item.Message))}");
             Assert.True(Directory.Exists(original));
@@ -239,7 +238,7 @@ public sealed class UndoTests
             Assert.Contains(store.ReadAudit(), entry => entry.Action == "undo" && entry.Outcome == "ok" &&
                                                         entry.Target == original);
 
-            var cachePlan = UndoPlanner.Plan(store, "cacheplan1234567", context);
+            var cachePlan = UndoPlanner.Plan(store, "cacheplan1234567", fake);
             Assert.Null(cachePlan.Error);
             var manual = Assert.Single(cachePlan.Steps);
             Assert.Equal(UndoStepKind.Manual, manual.Kind);
@@ -247,7 +246,7 @@ public sealed class UndoTests
             Assert.Contains("manually", manual.Instruction!, StringComparison.OrdinalIgnoreCase);
 
             var manualResult = UndoExecution.Apply(store, "cacheplan1234567", confirmed: true, cachePlan.Token,
-                context: context);
+                ports: ports);
 
             Assert.True(manualResult.Succeeded, manualResult.Error);
             var manualItem = Assert.Single(manualResult.Items);
@@ -265,33 +264,35 @@ public sealed class UndoTests
     }
 
     [Fact]
-    public void InstallUpdateAndPruneToolchainUseDocumentedCommandsOrManualSteps()
+    public void InstallUpdateAndPruneToolchainUndoRunsTheReverseCommandsRecordedWhenTheyRan()
     {
         var root = TempRoot();
         try
         {
             var store = new SqliteStore(Path.Combine(root, "store"));
-            store.AppendAudit(Entry("inst00001", "install", "node@20.11.0", "ok", "fnm install 20.11.0"));
-            store.AppendAudit(Entry("inst00002", "install", "node@20.11.0", "ok", "volta fetch node@20.11.0"));
-            store.AppendAudit(Entry("upd00001", "update", "node latest Node 20.x", "ok", "fnm install 20",
-                "Before: 20.11.0 at /fnm/node/20.11.0 (manager fnm). To roll back, reinstall the old version with the manager it came from."));
-            store.AppendAudit(Entry("prn00001", "prune-toolchain", "node 20.11.0 (manager fnm) at /fnm/node/20.11.0", "ok",
-                "fnm uninstall 20.11.0",
-                "Removed node 20.11.0 (manager fnm) from /fnm/node/20.11.0. Reinstall with: fnm install 20.11.0"));
-            store.AppendAudit(Entry("prn00002", "prune-toolchain", "node 20.11.0 (manager system) at /usr/node", "ok",
-                "manual removal",
-                "Removed node 20.11.0 (manager system) from /usr/node. No documented reinstall command for this manager; reinstall it with the tool that installed it."));
-
-            var installPlan = UndoPlanner.Plan(store, "inst00001");
-            var runnable = Assert.Single(installPlan.Steps);
-            Assert.Equal(UndoStepKind.RunCommand, runnable.Kind);
-            Assert.Equal("fnm", runnable.FileName);
-            Assert.Equal(["uninstall", "20.11.0"], runnable.Arguments);
-
             var runner = new RecordingRunner();
-            var context = new UndoContext { ResolveCommand = (file, arguments) => (file, arguments) };
-            var applied = UndoExecution.Apply(store, "inst00001", confirmed: true, installPlan.Token, runner, context);
+            var ports = new ActionPorts { Runner = runner };
 
+            var install = Forward(store, ports, ToolchainSteps.Install(
+                InstallPlanner.BuildStep(new MissingToolchain { Tool = ToolKind.Node, SuggestedVersion = "20.11.0" }, "fnm")));
+            var voltaInstall = Forward(store, ports, ToolchainSteps.Install(
+                InstallPlanner.BuildStep(new MissingToolchain { Tool = ToolKind.Node, SuggestedVersion = "20.11.0" }, "volta")));
+            var previous = Toolchain(ToolKind.Node, "20.11.0", "fnm", "/fnm/node/20.11.0");
+            var update = Forward(store, ports, ToolchainSteps.Update(
+                Assert.Single(UpdatePlanner.Build([previous], null, _ => true).Steps)));
+            store.Save(new IndexSnapshot { Toolchains = [previous] });
+            var prunePlan = ToolchainPrunePlanner.Build(MachineView.Build(store.Load()!));
+            var prune = ToolchainPruneExecution.Apply(store, null, confirmed: true, prunePlan.Plan, ports);
+            Assert.True(prune.Succeeded, prune.Error);
+            var pruneId = Assert.Single(store.ReadAudit(), entry => entry.Action == "prune-toolchain" && entry.Outcome == "ok").PlanId;
+            runner.Calls.Clear();
+
+            var installPlan = UndoPlanner.Plan(store, install);
+            var uninstall = Assert.Single(installPlan.Steps);
+            Assert.Equal((UndoStepKind.RunCommand, "fnm"), (uninstall.Kind, uninstall.FileName));
+            Assert.Equal(["uninstall", "20.11.0"], uninstall.Arguments);
+
+            var applied = UndoExecution.Apply(store, install, confirmed: true, installPlan.Token, ports);
             Assert.True(applied.Succeeded, applied.Error);
             var call = Assert.Single(runner.Calls);
             Assert.Equal("fnm", call.File);
@@ -299,31 +300,22 @@ public sealed class UndoTests
             Assert.Contains(store.ReadAudit(), entry => entry.Action == "undo" && entry.Outcome == "ok" &&
                                                         entry.Target == "node@20.11.0");
 
-            var manualPlan = UndoPlanner.Plan(store, "inst00002");
+            var manualPlan = UndoPlanner.Plan(store, voltaInstall);
             var manualStep = Assert.Single(manualPlan.Steps);
             Assert.Equal(UndoStepKind.Manual, manualStep.Kind);
             Assert.Contains("volta uninstall node", manualStep.Instruction!);
-            var manualResult = UndoExecution.Apply(store, "inst00002", confirmed: true, manualPlan.Token, runner, context);
+            var manualResult = UndoExecution.Apply(store, voltaInstall, confirmed: true, manualPlan.Token, ports);
             Assert.True(manualResult.Succeeded, manualResult.Error);
             Assert.Equal("manual", Assert.Single(manualResult.Items).Outcome);
             Assert.Single(runner.Calls);
 
-            var updatePlan = UndoPlanner.Plan(store, "upd00001");
-            var updateStep = Assert.Single(updatePlan.Steps);
-            Assert.Equal(UndoStepKind.RunCommand, updateStep.Kind);
-            Assert.Equal("fnm", updateStep.FileName);
-            Assert.Equal(["install", "20.11.0"], updateStep.Arguments);
+            var reinstall = Assert.Single(UndoPlanner.Plan(store, update).Steps);
+            Assert.Equal((UndoStepKind.RunCommand, "fnm"), (reinstall.Kind, reinstall.FileName));
+            Assert.Equal(["install", "20.11.0"], reinstall.Arguments);
 
-            var prunePlan = UndoPlanner.Plan(store, "prn00001");
-            var pruneStep = Assert.Single(prunePlan.Steps);
-            Assert.Equal(UndoStepKind.RunCommand, pruneStep.Kind);
-            Assert.Equal("fnm", pruneStep.FileName);
-            Assert.Equal(["install", "20.11.0"], pruneStep.Arguments);
-
-            var manualPrune = UndoPlanner.Plan(store, "prn00002");
-            var manualPruneStep = Assert.Single(manualPrune.Steps);
-            Assert.Equal(UndoStepKind.Manual, manualPruneStep.Kind);
-            Assert.Contains("No documented reinstall command", manualPruneStep.Instruction!);
+            var pruneUndo = Assert.Single(UndoPlanner.Plan(store, pruneId).Steps);
+            Assert.Equal((UndoStepKind.RunCommand, "fnm"), (pruneUndo.Kind, pruneUndo.FileName));
+            Assert.Equal(["install", "20.11.0"], pruneUndo.Arguments);
         }
         finally
         {
@@ -331,8 +323,62 @@ public sealed class UndoTests
         }
     }
 
-    private sealed class FakeTrash : IUndoTrash
+    [Fact]
+    public void RecordedBackupOutsideTheStoreIsRefused()
     {
+        var root = TempRoot();
+        try
+        {
+            var (store, _, file, _, _) = ForwardMigration(root);
+            var forward = Assert.Single(store.ReadAudit(), entry => entry.Action == "migrate" && entry.Outcome == "ok");
+            Assert.StartsWith(Path.Combine(store.Root, "backups", forward.PlanId), forward.BackupPath);
+            var outside = Path.Combine(root, "elsewhere.bak");
+            File.Copy(forward.BackupPath!, outside);
+            store.AppendAudit(new AuditEntry
+            {
+                PlanId = "tampered01", Action = "migrate", Target = file, Outcome = "ok", BackupPath = outside
+            });
+
+            var step = Assert.Single(UndoPlanner.Plan(store, "tampered01").Steps);
+
+            Assert.Equal("refused", step.Outcome);
+            Assert.Contains("outside", step.Message);
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
+    }
+
+    /// <summary>Runs one forward step through the executor, as the install and update commands do, and returns its plan id.</summary>
+    private static string Forward(SqliteStore store, ActionPorts ports, ActionStep step)
+    {
+        var run = ActionExecutor.Apply(store, new ActionRequest
+        {
+            Title = "forward",
+            Token = "T",
+            Plan = _ => new ActionPlan { Token = "T", Steps = [step] }
+        }, ports);
+        Assert.True(run.Succeeded, run.Error);
+        return run.PlanId;
+    }
+
+    private static Toolchain Toolchain(ToolKind tool, string version, string manager, string path, string? rawVersion = null) => new()
+    {
+        Tool = tool,
+        Version = version,
+        RawVersion = rawVersion ?? version,
+        Manager = manager,
+        Path = path,
+        Health = ToolchainHealth.Ok
+    };
+
+    private sealed class FakeTrash : ITrash
+    {
+        public bool Available => true;
+
+        public void Move(string path) => throw new IOException("The fake trash only restores.");
+
         private readonly Dictionary<string, string> _found = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, string> _manual = new(StringComparer.OrdinalIgnoreCase);
 

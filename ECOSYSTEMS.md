@@ -232,4 +232,6 @@ An ecosystem is four small pieces, and the tests tell you when one is missing:
    register it in `ToolchainInventory.CreateDefault()`.
 
 Optional but expected: add the file to `MigrationPlanner.FilesFor` so `devtools migrate` works,
-and a line in `InstallPlanner.ManagerPreference` so `devtools install` can act.
+and a line in `InstallPlanner.ManagerPreference` so `devtools install` can act. A new version
+manager is one entry in `VersionManagers` (`src/DevTools.Providers/VersionManagers.cs`) holding all
+of its commands; `VersionManagersTests` checks that its reinstall matches its install.

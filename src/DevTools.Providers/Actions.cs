@@ -1,7 +1,8 @@
-using DevTools.Core.Model;
-using DevTools.Core.Resolution;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json.Serialization;
+using DevTools.Core.Model;
+using DevTools.Core.Resolution;
 
 namespace DevTools.Providers;
 
@@ -178,6 +179,13 @@ public sealed class PlannedStep
     /// <summary>For update steps: each installed version this command would replace, for example "22.1.0 at C:\...\node.exe (manager fnm)". Used for rollback notes.</summary>
     public List<string> Installs { get; } = [];
 
+    /// <summary>
+    /// How to reverse this step once it ran: for an install, the uninstall command; for an update, the reinstall
+    /// command of each version it replaces. Recorded in the audit log so undo never re-derives it.
+    /// </summary>
+    [JsonIgnore]
+    public List<ManagerCommand> Reverse { get; } = [];
+
     /// <summary>For update steps: what the cached release data says, for example "20.11.0 → 20.19.4". Not part of the plan token.</summary>
     public string? Available { get; set; }
 
@@ -236,7 +244,7 @@ public static class InstallPlanner
     /// <summary>Which version manager handles each tool, in preference order.</summary>
     public static IReadOnlyDictionary<ToolKind, string[]> Managers => ManagerPreference;
 
-    public static bool IsAvailable(string manager) => IsManagerPresent(manager);
+    public static bool IsAvailable(string manager) => VersionManagers.IsPresent(manager);
 
     public static InstallPlan Build(MachineView view, string? onlyTool = null, string? onlyVersion = null, PluginCatalog? plugins = null)
     {
@@ -273,8 +281,7 @@ public static class InstallPlanner
 
     public static string Fingerprint(IEnumerable<PlannedStep> steps)
     {
-        using var buffer = new MemoryStream();
-        using (var writer = new BinaryWriter(buffer, Encoding.UTF8, leaveOpen: true))
+        return PlanToken.Compute(writer =>
         {
             foreach (var step in steps.OrderBy(s => s.Tool, StringComparer.Ordinal).ThenBy(s => s.Version, StringComparer.Ordinal))
             {
@@ -290,11 +297,27 @@ public static class InstallPlanner
                 writer.Write(step.Projects.Count);
                 foreach (var project in step.Projects.Order(StringComparer.Ordinal)) writer.Write(project);
             }
-        }
-        return Convert.ToHexString(SHA256.HashData(buffer.ToArray()))[..16];
+        });
     }
 
+    /// <summary>The install step for one missing version, with the uninstall command that reverses it when the step runs.</summary>
     internal static PlannedStep BuildStep(MissingToolchain missing, string manager, PluginCatalog? plugins = null)
+    {
+        var step = InstallStep(missing, manager, plugins);
+        if (!step.Manual && step.FileName is not null)
+        {
+            // The new installation is not in the index yet; its manager, tool and version are all uninstall needs.
+            // The path stands in for rustup's toolchain directory name, which is the installed version.
+            step.Reverse.Add(VersionManagers.Uninstall(new Toolchain
+            {
+                Tool = missing.Tool, Version = step.Version, RawVersion = step.Version, Manager = manager, Path = step.Version
+            }));
+        }
+
+        return step;
+    }
+
+    private static PlannedStep InstallStep(MissingToolchain missing, string manager, PluginCatalog? plugins)
     {
         var version = CleanVersion(missing);
         var tool = missing.Tool;
@@ -303,20 +326,6 @@ public static class InstallPlanner
             return new PlannedStep { Tool = ToolKinds.Display(tool), Version = missing.Constraint, Manual = true,
                 Description = "choose a version that satisfies the declared constraint",
                 Hint = $"Choose a {ToolKinds.Display(tool)} version satisfying {missing.Constraint}; no version is selected automatically." };
-
-        // SDKMAN needs a distribution-qualified identifier ("21.0.2-tem"); a bare major
-        // cannot be installed by name, so ask instead of emitting a command that fails.
-        if (tool == ToolKind.Jdk && manager == "sdkman" && !version.Contains('-'))
-        {
-            return new PlannedStep
-            {
-                Tool = "jdk",
-                Version = version,
-                Description = $"pick a JDK {version} distribution",
-                Manual = true,
-                Hint = $"sdk list java   # then: sdk install java {version}.0.<patch>-tem"
-            };
-        }
 
         // A plugin install template is only consulted when no compiled-in manager applies.
         if (manager == "manual")
@@ -331,31 +340,29 @@ public static class InstallPlanner
             return hintPlugin is null ? step : WithPluginHints(step, hintPlugin, version);
         }
 
-        return manager switch
-        {
-            "fnm" => Run("fnm", ["install", version], tool, version),
-            "nvm-windows" or "nvm" => Command("nvm", $"install {version}", tool, version,
-                hint: "nvm is a shell function: run it in a shell where nvm is loaded"),
-            "volta" => Run("volta", ["fetch", $"{ToolKinds.Display(tool)}@{version}"], tool, version),
-            "mise" => Run("mise", ["install", $"{ToolKinds.Display(tool)}@{version}"], tool, version),
-            "asdf" => Run("asdf", ["install", tool == ToolKind.Node ? "nodejs" : ToolKinds.Display(tool), version], tool, version),
-            "sdkman" => Command("sdk", $"install {SdkmanCandidate(tool)} {version}", tool, version,
-                hint: "sdk is a shell function: run 'source ~/.sdkman/bin/sdkman-init.sh' first"),
-            "pyenv" => Run("pyenv", ["install", "-s", version], tool, version),
-            "uv" => Run("uv", ["python", "install", version], tool, version),
-            "rustup" => Run("rustup", ["toolchain", "install", version], tool, version),
-            "rbenv" => Run("rbenv", ["install", "-s", version], tool, version),
-            "corepack" => Run("corepack", ["prepare", $"{ToolKinds.Display(tool)}@{version}"], tool, version),
-            "npm" => new PlannedStep { Tool = "npm", Version = version, Manual = true,
-                Description = "installing npm globally changes the active npm version",
-                Hint = $"npm install -g npm@{version}   (changes the global npm version)" },
-            "dvm" => Run("dvm", ["install", version], tool, version),
-            "zvm" => Run("zvm", ["i", version], tool, version),
-            "tfenv" => Run("tfenv", ["install", version], tool, version),
-            "juliaup" => Run("juliaup", ["add", version], tool, version),
-            _ => Manual(tool, version)
-        };
+        return VersionManagers.Install(manager, tool, version) is { } command
+            ? StepFrom(tool, version, command)
+            : Manual(tool, version);
     }
+
+    private static PlannedStep StepFrom(ToolKind tool, string version, ManagerCommand command) => command.Runnable
+        ? new PlannedStep
+        {
+            Tool = ToolKinds.Display(tool),
+            Version = version,
+            Description = command.Description,
+            FileName = command.FileName,
+            Arguments = command.Arguments.ToList(),
+            RequiresNetwork = true
+        }
+        : new PlannedStep
+        {
+            Tool = ToolKinds.Display(tool),
+            Version = version,
+            Description = command.Description,
+            Manual = true,
+            Hint = command.Instruction ?? command.Display
+        };
 
     private static PlannedStep Manual(ToolKind tool, string version) => tool switch
     {
@@ -458,16 +465,6 @@ public static class InstallPlanner
         _ => $"no supported version manager for {ToolKinds.Display(tool)}; install one first"
     };
 
-    private static PlannedStep Run(string file, string[] args, ToolKind tool, string version) => new()
-    {
-        Tool = ToolKinds.Display(tool),
-        Version = version,
-        Description = $"install {ToolKinds.Display(tool)} {version}",
-        FileName = file,
-        Arguments = args.ToList(),
-        RequiresNetwork = true
-    };
-
     private static PlannedStep PluginInstallStep(PluginManifest manifest, ToolKind tool, string version)
     {
         var argv = manifest.RenderInstall(version);
@@ -509,15 +506,6 @@ public static class InstallPlanner
         return hints;
     }
 
-    private static PlannedStep Command(string file, string arguments, ToolKind tool, string version, string hint) => new()
-    {
-        Tool = ToolKinds.Display(tool),
-        Version = version,
-        Description = $"install {ToolKinds.Display(tool)} {version}",
-        Manual = true,
-        Hint = $"{file} {arguments}   ({hint})"
-    };
-
     private static string ChooseManager(ToolKind tool, List<Toolchain>? installed)
     {
         var preference = ManagerPreference.TryGetValue(tool, out var list) ? list : ["manual"];
@@ -534,47 +522,12 @@ public static class InstallPlanner
         // Presence of the manager on disk is enough, even with nothing installed yet.
         foreach (var candidate in preference)
         {
-            if (IsManagerPresent(candidate)) return candidate;
+            if (VersionManagers.IsPresent(candidate)) return candidate;
         }
 
         // No manager at all: emitting "fnm install ..." would just fail, so say so instead.
         return "manual";
     }
-
-    private static bool IsManagerPresent(string manager) => manager switch
-    {
-        "fnm" => PathSolver.Which("fnm") is not null,
-        "nvm" or "nvm-windows" => Directory.Exists(Path.Combine(PlatformPaths.Home, ".nvm"))
-                                 || Directory.Exists(Path.Combine(
-                                     Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "nvm")),
-        "sdkman" => Directory.Exists(Path.Combine(PlatformPaths.Home, ".sdkman")),
-        "pyenv" => Directory.Exists(Path.Combine(PlatformPaths.Home, ".pyenv")),
-        "rustup" => Directory.Exists(Path.Combine(PlatformPaths.Home, ".rustup")),
-        "rbenv" => Directory.Exists(Path.Combine(PlatformPaths.Home, ".rbenv")),
-        "volta" => Directory.Exists(Path.Combine(PlatformPaths.Home, ".volta")),
-        "asdf" => Directory.Exists(Path.Combine(PlatformPaths.Home, ".asdf")),
-        "mise" => PathSolver.Which("mise") is not null,
-        "uv" => PathSolver.Which("uv") is not null,
-        "corepack" => PathSolver.Which("corepack") is not null,
-        "npm" => PathSolver.Which("npm") is not null,
-        "dvm" => PathSolver.Which("dvm") is not null
-                 || Directory.Exists(Path.Combine(PlatformPaths.Home, ".dvm")),
-        "zvm" => PathSolver.Which("zvm") is not null
-                 || Directory.Exists(Path.Combine(PlatformPaths.Home, ".zvm")),
-        "tfenv" => PathSolver.Which("tfenv") is not null
-                   || Directory.Exists(Path.Combine(PlatformPaths.Home, ".tfenv")),
-        "juliaup" => PathSolver.Which("juliaup") is not null,
-        _ => false
-    };
-
-    private static string SdkmanCandidate(ToolKind tool) => tool switch
-    {
-        ToolKind.Jdk => "java",
-        ToolKind.Gradle => "gradle",
-        ToolKind.Maven => "maven",
-        ToolKind.Kotlin => "kotlin",
-        _ => ToolKinds.Display(tool)
-    };
 
     private static string CleanVersion(MissingToolchain missing)
     {
@@ -589,22 +542,23 @@ public static class InstallPlanner
     }
 }
 
-/// <summary>Executes a planned step. Only ever called behind an explicit confirmation.</summary>
-public static class InstallExecutor
+/// <summary>
+/// The process runner every Action Plan command uses. It resolves the command on PATH first:
+/// npm, corepack and pnpm are .cmd shims on Windows, which CreateProcess cannot start by bare name.
+/// A command that is not found is passed through unchanged so the failure names it.
+/// </summary>
+public sealed class ShimResolvingRunner(IProcessRunner inner) : IProcessRunner
 {
-    public static ProcessResult Execute(PlannedStep step, TimeSpan timeout, IProcessRunner? runner = null, CancellationToken cancellationToken = default)
-    {
-        if (step.Manual || step.FileName is null)
-            return new ProcessResult { ExitCode = -1, Error = "manual step" };
+    public static ShimResolvingRunner Shared { get; } = new(ProcessRunner.Shared);
 
-        var (file, arguments) = Resolve(step.FileName, step.Arguments);
-        return (runner ?? ProcessRunner.Shared).Run(file, arguments, timeout, cancellationToken: cancellationToken);
+    public ProcessResult Run(string fileName, IReadOnlyList<string> arguments, TimeSpan timeout,
+        string? workingDirectory = null, IReadOnlyDictionary<string, string>? environment = null,
+        Encoding? outputEncoding = null, CancellationToken cancellationToken = default)
+    {
+        var (file, resolved) = Resolve(fileName, arguments);
+        return inner.Run(file, resolved, timeout, workingDirectory, environment, outputEncoding, cancellationToken);
     }
 
-    /// <summary>
-    /// npm, corepack and pnpm are .cmd shims on Windows, which CreateProcess cannot start by bare name.
-    /// A command that is not found is passed through unchanged so the failure names it.
-    /// </summary>
     internal static (string File, IReadOnlyList<string> Arguments) Resolve(string file, IReadOnlyList<string> arguments)
     {
         var path = PathSolver.Which(file);

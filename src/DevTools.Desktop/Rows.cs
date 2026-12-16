@@ -50,7 +50,7 @@ public sealed class BulkProjectCheckBox : CheckBox
     public bool IsWslProject { get; init; }
 }
 
-public sealed record CleanupRow(ArtifactTarget? Local, WslCleanupTarget? Remote, string ProjectPath, string? Distribution,
+public sealed record CleanupRow(ArtifactTarget? Local, CliCleanupTarget? Remote, string ProjectPath, string? Distribution,
     string Path, string Size, bool Available, string Plain) : IRow;
 
 public sealed record InstallRow(PlannedStep Step, string? Distribution, string Environment, string Plain) : IRow;

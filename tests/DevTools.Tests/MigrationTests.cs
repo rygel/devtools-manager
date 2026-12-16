@@ -339,13 +339,13 @@ public sealed class MigrationPlanTests : IDisposable
         });
 
         var backupRoot = Path.Combine(_root, "backups");
-        var (ok, message) = MigrationExecutor.Apply(plan.Edits[0], backupRoot, "test-plan");
+        var (ok, message, backupPath) = MigrationExecutor.Apply(plan.Edits[0], backupRoot, "test-plan");
 
         Assert.True(ok, message);
         Assert.Equal("24\n", File.ReadAllText(path));
 
         var backups = Directory.GetFiles(Path.Combine(backupRoot, "test-plan"));
-        Assert.Single(backups);
+        Assert.Equal(backupPath, Assert.Single(backups));
         Assert.Equal("18.20.2\n", File.ReadAllText(backups[0]));
     }
 
@@ -365,7 +365,7 @@ public sealed class MigrationPlanTests : IDisposable
 
         File.WriteAllText(path, "20.11.0\n");
 
-        var (ok, message) = MigrationExecutor.Apply(plan.Edits[0], Path.Combine(_root, "backups"), "p");
+        var (ok, message, _) = MigrationExecutor.Apply(plan.Edits[0], Path.Combine(_root, "backups"), "p");
 
         Assert.False(ok);
         Assert.Contains("changed", message);
@@ -385,7 +385,7 @@ public sealed class MigrationPlanTests : IDisposable
         Directory.CreateDirectory(Path.Combine(_root, "api"));
         File.WriteAllText(Path.Combine(_root, "outside.txt"), "x");
 
-        var (ok, message) = MigrationExecutor.Apply(edit, Path.Combine(_root, "backups"), "p");
+        var (ok, message, _) = MigrationExecutor.Apply(edit, Path.Combine(_root, "backups"), "p");
 
         Assert.False(ok);
         Assert.Contains("escapes", message);
@@ -402,11 +402,36 @@ public sealed class MigrationPlanTests : IDisposable
         var options = new MigrationOptions { Tool = ToolKind.Node, Target = "24" };
         var plan = MigrationPlanner.Plan([project], options);
         File.WriteAllText(file, "20.11.0\n");
-        var result = MigrationExecution.Apply(store, options, plan.Fingerprint);
+        var result = MigrationExecution.Apply(store, options, confirmed: true, plan.Fingerprint);
         Assert.False(result.Succeeded);
         Assert.Contains("changed", result.Error);
         Assert.Equal("20.11.0\n", File.ReadAllText(file));
         Assert.Empty(store.ReadAudit());
+    }
+
+    [Fact]
+    public void StaleProjectsAreNeverPlannedAndASelectionNarrowsThePlan()
+    {
+        ProjectRecord At(string name, bool stale = false)
+        {
+            Write(name + "/.nvmrc", "18.20.2\n");
+            var project = Project();
+            project.Key = project.Path = Path.Combine(_root, name);
+            project.Name = name;
+            project.Stale = stale;
+            return project;
+        }
+
+        ProjectRecord[] projects = [At("api"), At("web"), At("old", stale: true)];
+
+        var all = MigrationPlanner.Plan(projects, new MigrationOptions { Tool = ToolKind.Node, Target = "24" });
+        Assert.Equal(["api", "web"], all.Edits.Select(edit => edit.ProjectName).Order());
+
+        var selected = MigrationPlanner.Plan(projects, new MigrationOptions
+        {
+            Tool = ToolKind.Node, Target = "24", ProjectPaths = [Path.Combine(_root, "web"), Path.Combine(_root, "old")]
+        });
+        Assert.Equal("web", Assert.Single(selected.Edits).ProjectName);
     }
 
     [Fact]
@@ -419,7 +444,7 @@ public sealed class MigrationPlanTests : IDisposable
         store.Save(new IndexSnapshot { Projects = [project] });
         var options = new MigrationOptions { Tool = ToolKind.Node, Target = "24" };
         var plan = MigrationPlanner.Plan([project], options);
-        var result = MigrationExecution.Apply(store, options, plan.Fingerprint);
+        var result = MigrationExecution.Apply(store, options, confirmed: true, plan.Fingerprint);
         Assert.True(result.Succeeded, result.Error);
         Assert.Equal("24\n", File.ReadAllText(file));
         Assert.Equal("18.20.2\n", File.ReadAllText(Assert.Single(Directory.GetFiles(result.BackupDirectory!))));
@@ -437,7 +462,7 @@ public sealed class MigrationPlanTests : IDisposable
         var options = new MigrationOptions { Tool = ToolKind.Gradle, Target = "9.1.0" };
         var plan = MigrationPlanner.Plan([project], options);
         Assert.Single(plan.Edits);
-        var result = MigrationExecution.Apply(store, options, plan.Fingerprint);
+        var result = MigrationExecution.Apply(store, options, confirmed: true, plan.Fingerprint);
         Assert.True(result.Succeeded, result.Error);
         Assert.Contains("gradle-9.1.0-bin.zip", File.ReadAllText(file));
         Assert.Contains("gradle-8.8-bin.zip", File.ReadAllText(Assert.Single(Directory.GetFiles(result.BackupDirectory!))));

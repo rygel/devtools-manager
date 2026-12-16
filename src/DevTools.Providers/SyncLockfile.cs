@@ -400,7 +400,7 @@ public static class SyncPlanner
                     continue;
                 }
 
-                if (indexed.State != ProjectState.Active || indexed.Stale)
+                if (!indexed.IsCurrent)
                 {
                     plan.ReportedOnly.Add($"{indexed.DisplayName}: project is not active and current in the index; reported only");
                     continue;
@@ -527,8 +527,7 @@ public static class SyncPlanner
 
     internal static string Fingerprint(SyncPlan plan)
     {
-        using var buffer = new MemoryStream();
-        using (var writer = new BinaryWriter(buffer, Encoding.UTF8, leaveOpen: true))
+        return PlanToken.Compute(writer =>
         {
             writer.Write("devtools-sync-v1");
             writer.Write(plan.Lockfile.Schema);
@@ -572,8 +571,6 @@ public static class SyncPlanner
             foreach (var note in plan.Skipped.Order(StringComparer.Ordinal)) writer.Write(note);
             foreach (var drift in plan.Drift.OrderBy(item => item.Description, StringComparer.Ordinal))
                 writer.Write(drift.Description);
-        }
-
-        return Convert.ToHexString(SHA256.HashData(buffer.ToArray()))[..16];
+        });
     }
 }

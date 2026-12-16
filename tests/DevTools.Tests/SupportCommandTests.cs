@@ -114,7 +114,7 @@ public sealed class SupportCommandTests
         Assert.Equal(ToolKinds.All.Count, tools.Count);
 
         var inventoried = ToolchainInventory.CreateDefault(allowProbing: false).Tools.ToHashSet();
-        var managed = InstallPlanner.Managers.Keys.ToHashSet();
+        var managed = ToolKinds.All.Where(VersionManagers.IsInstallable).ToHashSet();
 
         foreach (var tool in ToolKinds.All)
         {
@@ -152,7 +152,7 @@ public sealed class SupportCommandTests
         Assert.Contains("not inventoried or installed", section[advisoryStart..]);
 
         var inventoried = ToolchainInventory.CreateDefault(allowProbing: false).Tools.ToHashSet();
-        var managed = InstallPlanner.Managers.Keys.ToHashSet();
+        var managed = ToolKinds.All.Where(VersionManagers.IsInstallable).ToHashSet();
 
         Assert.Equal(
             ToolKinds.All.Where(tool => inventoried.Contains(tool)).Select(ToolKinds.Display).OrderBy(name => name),

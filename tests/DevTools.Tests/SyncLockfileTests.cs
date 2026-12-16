@@ -516,15 +516,16 @@ public sealed class SyncCommandTests : IDisposable
         Assert.Equal("18.20.0\n", File.ReadAllText(Assert.Single(backups)));
 
         var audit = _store.ReadAudit();
-        Assert.Contains(audit, entry => entry.Action == "migrate" && entry.Outcome == "started" &&
-                                        entry.Target == pinPath && entry.PlanId == token);
+        var planId = Assert.Single(audit.Select(entry => entry.PlanId).Distinct());
+        Assert.NotEqual(token, planId);
+        Assert.Contains(audit, entry => entry.Action == "migrate" && entry.Outcome == "started" && entry.Target == pinPath);
         Assert.Contains(audit, entry => entry.Action == "migrate" && entry.Outcome == "ok" &&
-                                        entry.Target == pinPath && entry.PlanId == token && entry.Reversible);
+                                        entry.Target == pinPath && entry.Reversible);
         Assert.DoesNotContain(audit, entry => entry.Target.EndsWith("other" + Path.DirectorySeparatorChar + ".nvmrc", StringComparison.Ordinal));
     }
 
     [Fact]
-    public void ManualOnlyPlanAppliesAsManualWithoutCommandOrAudit()
+    public void ManualOnlyPlanAppliesAsManualAndRecordsItWithoutRunningACommand()
     {
         _store.Save(new IndexSnapshot());
         var lockPath = WriteLock(new Dictionary<string, string> { ["dotnet"] = "8.0.100" });
@@ -540,7 +541,9 @@ public sealed class SyncCommandTests : IDisposable
         Assert.Equal(0, applied.Exit);
         Assert.Contains("manual", applied.Output, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("dotnet-install --version 8.0.100", applied.Output);
-        Assert.Empty(_store.ReadAudit());
+        var entry = Assert.Single(_store.ReadAudit());
+        Assert.Equal("manual", entry.Outcome);
+        Assert.Equal("dotnet@8.0.100", entry.Target);
     }
 
     [Fact]

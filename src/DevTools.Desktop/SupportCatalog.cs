@@ -76,8 +76,7 @@ public static class SupportCatalog
                "Toolchains are tracked and matched against what projects declare; frameworks are only read from project files and are never installed.";
     }
 
-    private static bool IsInstallable(ToolKind tool) =>
-        InstallPlanner.Managers.TryGetValue(tool, out var managers) && managers.Any(manager => manager != "manual");
+    private static bool IsInstallable(ToolKind tool) => VersionManagers.IsInstallable(tool);
 
     private static bool Contains(string text, string term) => text.Contains(term, StringComparison.OrdinalIgnoreCase);
 }
