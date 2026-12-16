@@ -414,6 +414,7 @@ Safety properties, all enforced in code rather than convention:
 | `devtools migrate <tool> --to <v>` | rewrite version pins across every project |
 | `devtools disk` | disk usage by project |
 | `devtools export` | emit `mise` / `sdkmanrc` / `lock` |
+| `devtools sync [LOCKFILE]` | compare an exported lockfile with this index (`--check` exits 1 on drift; `--apply --yes --plan TOKEN` installs and migrates existing pins) |
 | `devtools roots add\|remove\|list` | manage scan roots |
 | `devtools support` | this catalogue, from code |
 | `devtools version` / `help` | |
@@ -525,7 +526,6 @@ Being explicit, because "it didn't do X" should be a documented answer rather th
 - **`prune --apply` uses the Windows Recycle Bin, Linux `gio trash`, or macOS `~/.Trash`**, behind `--yes` and the token printed by the current dry run, and refuses unsafe paths. Repeat the same filters with `--apply --yes --plan TOKEN`; changed target lists require review. Apply is unavailable when no supported trash service is available. `--measure` reports logical file bytes for each target; unreadable targets report an unavailable size.
 - **Prune JSON format:** `prune --json` returns an object containing the overall `plan` and a `targets` array with per-target plan tokens and availability. Adding `--apply --yes --plan TOKEN` runs the reviewed operation and returns its results as JSON.
 - **No telemetry, no cloud, no account.** The commands that contact the network are explicit: `audit` sends package names and versions to api.osv.dev, `eol --refresh`, `outdated --refresh` and `update --refresh` fetch release data from endoflife.date, and `install --apply` / `update --apply` run the selected managers whose install or update commands use the network. The desktop app's optional end-of-life lookup also contacts endoflife.date. Dry runs, scans and migration stay local.
-- **No `devtools sync`** from a committed lockfile — `export` writes one, nothing consumes it yet.
 
 ---
 

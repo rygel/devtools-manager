@@ -69,7 +69,7 @@ No batch is considered done from a sub-agent summary alone.
 | #12 | Prune unused toolchains through owning managers | Done in `5b5066e` |
 | #13 | Opt-in package-cache cleaning | Done in `d528fc2` |
 | #14 | Execute undo/rollback where managers support it | In implementation |
-| #15 | Sync/import committed `devtools.lock` | In implementation |
+| #15 | Sync/import committed `devtools.lock` | Done in `7aada25` |
 
 ### Desktop experience
 
