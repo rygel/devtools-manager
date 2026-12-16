@@ -75,7 +75,7 @@ No batch is considered done from a sub-agent summary alone.
 
 | Issue | Gap | Status |
 |---|---|---|
-| #16 | Dashboard, activity/audit view, disk treemap/toolchain-cache modes, tags/notes/overrides, multi-select bulk actions, global-default toggle | Dashboard/Activity slice done in `0da0705`; tags/notes/overrides and global-default actions done in `e6f1c9f`; disk treemap/toolchain-cache modes and multi-select bulk actions remain |
+| #16 | Dashboard, activity/audit view, disk treemap/toolchain-cache modes, tags/notes/overrides, multi-select bulk actions, global-default toggle | Done in `0da0705`, `e6f1c9f` and `944dbff` (dashboard/activity, annotations and global defaults, disk treemap modes and scoped bulk actions) |
 
 ### Ecosystem depth
 
@@ -107,10 +107,9 @@ No batch is considered done from a sub-agent summary alone.
 
 ### Later batches
 
-Open after the supported batches: #7 release/CI/license/versioning, #8 Linux/macOS runtime and
-desktop validation, and the remaining #16 disk treemap/toolchain-cache and multi-select bulk
-actions. Shared files (`ProjectScanner`, `Commands.Support`, the SQLite store, and update planners)
-are integrated before further work starts.
+Open after the supported batches: #7 release/CI/license/versioning and #8 Linux/macOS runtime and
+desktop validation. Shared files (`ProjectScanner`, `Commands.Support`, the SQLite store, and
+update planners) are integrated before further work starts.
 
 ## Documentation rules going forward
 
