@@ -33,6 +33,7 @@ public static class Program
                 "env" => Commands.Env(args),
                 "shell" => Commands.Shell(args),
                 "install" => Commands.Install(args),
+                "sync" => Commands.Sync(args),
                 "update" => Commands.Update(args),
                 "outdated" => Commands.Outdated(args),
                 "prune" => Commands.Prune(args),

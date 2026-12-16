@@ -1889,6 +1889,302 @@ internal static class Commands
         return 0;
     }
 
+    // ---------------------------------------------------------------- sync
+
+    private sealed record SyncItemResult(string Kind, string Tool, string Version, string Outcome, string Message, string? Path = null);
+
+    private sealed record SyncApplyResult(bool Succeeded, IReadOnlyList<SyncItemResult> Items, string? Error = null, string? BackupDirectory = null);
+
+    /// <summary>
+    /// Compares an exported lockfile with the current index. --check never writes and exits 1 on drift.
+    /// --apply executes the reviewed exact installs and native pin migrations with a plan token.
+    /// </summary>
+    public static int Sync(Args args)
+    {
+        if (args.Positional.Count > 1) return Usage("devtools sync [LOCKFILE] [--check] [--json]");
+
+        var check = args.Has("check");
+        var apply = args.Has("apply");
+        if (check && apply) return Usage("Use either --check or --apply, not both.");
+        var lockfilePath = SyncLockfilePath(args);
+
+        if (apply)
+        {
+            if (!args.Has("yes"))
+            {
+                Out.Line(Out.RedText("Refusing to sync without --yes."));
+                Out.Line(Out.DimText("Confirm you want these commands and edits applied, then repeat with --yes."));
+                return 2;
+            }
+
+            var store = Store();
+            using var operationLock = store.TryAcquireScanLock();
+            if (operationLock is null) return Usage("Another operation is using this index.");
+            return SyncApply(store, lockfilePath, args);
+        }
+
+        var readStore = new SqliteStore(PlatformPaths.ApplicationData, createDirectory: false);
+        var snapshot = readStore.Load();
+        if (snapshot is null) return RequireScan();
+        if (!TryReadSyncLockfile(lockfilePath, out var lockfile)) return 2;
+
+        var plan = SyncPlanner.Build(snapshot, lockfile);
+
+        if (args.Json)
+        {
+            JsonOut.Write(SyncPlanJson(lockfilePath, plan));
+            return check && plan.HasDrift ? 1 : 0;
+        }
+
+        WriteSyncPlan(lockfilePath, plan, check);
+        return check && plan.HasDrift ? 1 : 0;
+    }
+
+    private static string SyncLockfilePath(Args args)
+    {
+        string? value = args.Positional.Count > 0 ? args.Positional[0] : args.Value("lockfile");
+        if (value is null || string.Equals(value, "true", StringComparison.OrdinalIgnoreCase))
+        {
+            var checkValue = args.Value("check");
+            if (checkValue is not null && !string.Equals(checkValue, "true", StringComparison.OrdinalIgnoreCase))
+                value = checkValue;
+        }
+
+        return PlatformPaths.Expand(value ?? "devtools.lock");
+    }
+
+    private static bool TryReadSyncLockfile(string path, out SyncLockfile lockfile)
+    {
+        try
+        {
+            lockfile = LockfileReader.Read(path);
+            return true;
+        }
+        catch (InvalidDataException ex)
+        {
+            Console.Error.WriteLine(Out.RedText("sync: ") + ex.Message);
+            lockfile = null!;
+            return false;
+        }
+    }
+
+    private static int SyncApply(SqliteStore store, string lockfilePath, Args args)
+    {
+        var snapshot = store.Load();
+        if (snapshot is null) return RequireScan();
+        if (!TryReadSyncLockfile(lockfilePath, out var lockfile)) return 2;
+
+        var plan = SyncPlanner.Build(snapshot, lockfile);
+        if (!string.Equals(args.Value("plan"), plan.Token, StringComparison.OrdinalIgnoreCase))
+            return Usage("The sync plan is missing or has changed. Review it again and provide --apply --yes --plan TOKEN.");
+
+        if (plan.IsEmpty)
+        {
+            if (args.Json)
+                JsonOut.Write(new { plan = plan.Token, success = true, error = (string?)null, items = Array.Empty<object>(), backupDirectory = (string?)null });
+            else
+            {
+                Out.Line(Out.GreenText("  Nothing to install or migrate."));
+                Out.Line(Out.DimText("  plan " + plan.Token));
+            }
+            return 0;
+        }
+
+        var result = ExecuteSyncPlan(store, plan);
+        if (args.Json)
+        {
+            JsonOut.Write(new
+            {
+                plan = plan.Token,
+                success = result.Succeeded,
+                error = result.Error,
+                items = result.Items.Select(item => new { item.Kind, item.Tool, item.Version, item.Outcome, item.Message, item.Path }),
+                backupDirectory = result.BackupDirectory
+            });
+            return result.Succeeded ? 0 : 1;
+        }
+
+        foreach (var item in result.Items)
+        {
+            var outcome = item.Outcome switch
+            {
+                "ok" => Out.GreenText("ok"),
+                "manual" => Out.YellowText("manual"),
+                _ => Out.RedText(item.Outcome)
+            };
+            Out.Line("  " + outcome + "  " + item.Kind + "  " + item.Message +
+                     (item.Path is null ? "" : "  " + Out.DimText(item.Path)));
+        }
+
+        if (result.Error is not null) Out.Line(Out.RedText(result.Error));
+        if (result.BackupDirectory is not null) Out.Line(Out.DimText("  backups: " + result.BackupDirectory));
+        if (result.Items.Any(item => item.Outcome == "manual"))
+            Out.Line(Out.DimText("  Complete the manual steps above, then run devtools scan."));
+        else if (result.Succeeded)
+            Out.Line(Out.DimText("  Run devtools scan to refresh the index."));
+
+        return result.Succeeded ? 0 : 1;
+    }
+
+    private static SyncApplyResult ExecuteSyncPlan(SqliteStore store, SyncPlan plan)
+    {
+        var results = new List<SyncItemResult>();
+        var planId = plan.Token;
+        var backupRoot = Path.Combine(store.Root, "backups");
+        var backupDirectory = Path.Combine(backupRoot, planId);
+        var migrated = false;
+
+        foreach (var step in plan.InstallSteps)
+        {
+            if (step.Manual)
+            {
+                results.Add(new("install", step.Tool, step.Version, "manual", step.Hint ?? step.Description));
+                continue;
+            }
+
+            var target = step.Tool + "@" + step.Version;
+            if (!store.AppendAudit(new AuditEntry { PlanId = planId, Action = "install", Target = target, Detail = step.Display, Outcome = "started" }))
+                return new SyncApplyResult(false, results, "Audit log unavailable; no further commands were run.");
+
+            var execution = InstallExecutor.Execute(step, TimeSpan.FromMinutes(10));
+            var message = execution.Succeeded ? "Installed; rescan to refresh inventory." : execution.Error ?? execution.Combined.Trim();
+            results.Add(new("install", step.Tool, step.Version, execution.Succeeded ? "ok" : "failed", message));
+
+            if (!store.AppendAudit(new AuditEntry { PlanId = planId, Action = "install", Target = target, Detail = step.Display,
+                    Outcome = execution.Succeeded ? "ok" : "failed", Reversible = false }))
+                return new SyncApplyResult(false, results, "A command ran, but its final audit entry could not be written.");
+
+            if (!execution.Succeeded) return new SyncApplyResult(false, results, "Installation stopped after a failed command.");
+        }
+
+        foreach (var projectEdit in plan.ProjectEdits)
+        {
+            var edit = projectEdit.Edit;
+            if (!store.AppendAudit(new AuditEntry { PlanId = planId, Action = "migrate", Target = edit.FullPath, Detail = edit.Change, Outcome = "started" }))
+                return new SyncApplyResult(false, results, "Audit log unavailable; no further files were changed.",
+                    migrated ? backupDirectory : null);
+
+            migrated = true;
+            var (ok, message) = MigrationExecutor.Apply(edit, backupRoot, planId);
+            results.Add(new("migrate", ToolKinds.Display(projectEdit.Tool), projectEdit.Target,
+                ok ? "ok" : "failed", message, edit.FullPath));
+
+            if (!store.AppendAudit(new AuditEntry { PlanId = planId, Action = "migrate", Target = edit.FullPath, Detail = edit.Change,
+                    Outcome = ok ? "ok" : "failed: " + message, Reversible = true }))
+                return new SyncApplyResult(false, results, "A migration result could not be recorded; no further files were changed.", backupDirectory);
+
+            if (!ok) return new SyncApplyResult(false, results, "Migration stopped after a failed edit.", backupDirectory);
+        }
+
+        var failed = results.Any(item => item.Outcome == "failed");
+        return new SyncApplyResult(!failed, results, failed ? "Sync stopped after a failed step." : null,
+            migrated ? backupDirectory : null);
+    }
+
+    private static object SyncPlanJson(string lockfilePath, SyncPlan plan) => new
+    {
+        lockfile = lockfilePath,
+        schema = plan.Lockfile.Schema,
+        generatedAt = plan.Lockfile.GeneratedAt,
+        plan = plan.Token,
+        drift = plan.Drift.Select(item => new
+        {
+            kind = item.Kind,
+            tool = item.Tool is { } tool ? ToolKinds.Display(tool) : null,
+            item.Expected,
+            item.Actual,
+            item.ProjectName,
+            item.ProjectPath,
+            item.Description
+        }),
+        installSteps = plan.InstallSteps.Select(step => new
+        {
+            tool = step.Tool,
+            version = step.Version,
+            manual = step.Manual,
+            command = step.Manual ? null : step.Display,
+            hint = step.Manual ? step.Hint : null,
+            description = step.Description,
+            arguments = step.Arguments
+        }),
+        projectEdits = plan.ProjectEdits.Select(edit => new
+        {
+            tool = ToolKinds.Display(edit.Tool),
+            edit.Target,
+            project = edit.ProjectName,
+            projectPath = edit.Edit.ProjectPath,
+            path = edit.FullPath,
+            relativePath = edit.RelativePath,
+            change = edit.Edit.Change,
+            before = edit.Edit.Before,
+            after = edit.Edit.After
+        }),
+        reportedOnly = plan.ReportedOnly,
+        skipped = plan.Skipped
+    };
+
+    private static void WriteSyncPlan(string lockfilePath, SyncPlan plan, bool check)
+    {
+        Out.Line();
+        Out.Line("  " + Out.BoldText("sync " + lockfilePath) + Out.DimText("  (lock schema " + plan.Lockfile.Schema +
+            (plan.Lockfile.GeneratedAt is { } generatedAt
+                ? ", generated " + generatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm")
+                : "") + ")"));
+
+        if (plan.Drift.Count == 0)
+        {
+            Out.Line("  " + Out.GreenText("no drift: the lockfile matches this index."));
+        }
+        else
+        {
+            Out.Line("  " + Out.RedText(plan.Drift.Count + " drift item" + (plan.Drift.Count == 1 ? "" : "s")) +
+                     " between the lockfile and this index:");
+            foreach (var drift in plan.Drift)
+                Out.Line("    " + Out.RedText("✘") + " " + drift.Description);
+        }
+
+        if (plan.InstallSteps.Count > 0)
+        {
+            Out.Line();
+            Out.Line("  " + Out.BoldText("toolchain steps"));
+            foreach (var step in plan.InstallSteps)
+            {
+                var action = step.Manual ? Out.YellowText("manual: ") : Out.GreenText("run: ");
+                Out.Line("    " + action + step.Display + Out.DimText("  (" + step.Tool + " " + step.Version + ")"));
+            }
+        }
+
+        if (plan.ProjectEdits.Count > 0)
+        {
+            Out.Line();
+            Out.Line("  " + Out.BoldText("project pin edits") +
+                     Out.DimText("  (existing native pin files only; backups before writing)"));
+            foreach (var edit in plan.ProjectEdits)
+                Out.Line("    " + Out.CyanText("migrate: ") + Truncate(edit.ProjectName, 26).PadRight(28) +
+                         edit.RelativePath.PadRight(18) + Out.DimText(edit.Edit.Change));
+        }
+
+        if (plan.ReportedOnly.Count > 0)
+        {
+            Out.Line();
+            Out.Line("  " + Out.DimText("reported only:"));
+            foreach (var note in plan.ReportedOnly.Distinct()) Out.Line("    " + Out.DimText("· " + note));
+        }
+
+        if (plan.Skipped.Count > 0)
+        {
+            Out.Line();
+            Out.Line("  " + Out.DimText("skipped:"));
+            foreach (var note in plan.Skipped.Distinct()) Out.Line("    " + Out.DimText("· " + note));
+        }
+
+        Out.Line();
+        Out.Line("  plan " + plan.Token);
+        Out.Line(Out.DimText("  " + (check ? "check mode" : "dry run") + " - nothing was changed."));
+        Out.Line(Out.DimText("  apply with: devtools sync " + lockfilePath + " --apply --yes --plan " + plan.Token));
+        Out.Line();
+    }
+
     // ---------------------------------------------------------------- roots
 
     public static int Roots(Args args)
@@ -2617,6 +2913,8 @@ internal static class Commands
         Out.Line("    devtools shell [path]         open a shell with that environment");
         Out.Line("    devtools install              plan missing toolchains (dry run)");
         Out.Line("      --apply --yes               execute the plan");
+        Out.Line("    devtools sync [LOCKFILE] [--check] [--json]   compare an exported lockfile with this index (default devtools.lock)");
+        Out.Line("      --apply --yes --plan TOKEN  install lockfile toolchains and migrate existing native pins");
         Out.Line("    devtools changes [--json]     projects added, removed or changed since the previous scan");
         Out.Line("    devtools outdated [--refresh] [--projects|--sdk]  installed toolchains with a newer release; --projects lists the projects that use them; --sdk shows .NET SDK patch status from `dotnet sdk check`");
         Out.Line("    devtools update [--tool NAME] [--outdated-only] [--refresh]   plan toolchain updates (dry run)");
