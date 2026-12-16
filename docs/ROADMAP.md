@@ -87,7 +87,7 @@ No batch is considered done from a sub-agent summary alone.
 | #20 | Erlang inventory and requirements | Done in `7bfdf80` |
 | #21 | Winget ownership detection and Python.org update route | Done in `ad8db5b` |
 | #22 | Changelog/release-note links for outdated toolchains | Done in `ba9fa47` |
-| #25 | Declarative provider plugin extensibility | Queued |
+| #25 | Declarative provider plugin extensibility | Done in `0d940ed` (TOML manifests for discovery, install templates and manual pin/activate hints; see [PROVIDERS.md](PROVIDERS.md)) |
 
 ## Active implementation batches
 
@@ -107,9 +107,10 @@ No batch is considered done from a sub-agent summary alone.
 
 ### Later batches
 
-Issues #4–#9 and #11–#18, #23, and #25 remain open. They are sequenced after Batch 1/2 diffs are
-reviewed and integrated so shared files (`ProjectScanner`, `Commands.Support`, the SQLite store,
-and update planners) do not diverge.
+Open after the supported batches: #7 release/CI/license/versioning, #8 Linux/macOS runtime and
+desktop validation, and the remaining #16 disk treemap/toolchain-cache and multi-select bulk
+actions. Shared files (`ProjectScanner`, `Commands.Support`, the SQLite store, and update planners)
+are integrated before further work starts.
 
 ## Documentation rules going forward
 

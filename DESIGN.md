@@ -1562,7 +1562,7 @@ These came out of scanning a 141k-directory tree and are now covered by tests:
 - MFT/USN fast path (§6.5) and journal replay.
 - Foreground filesystem watching via `devtools watch` (debounced marker changes trigger a rescan against the previous snapshot; watcher errors fall back to a full rescan). No background daemon, journal replay, or targeted single-project reparse yet.
 - Trash-backed deletion is available on Windows, on Linux when `gio trash` is installed, and on macOS via `~/.Trash`.
-- Providers as TOML plugins (§8.2, §18B); they are compiled in.
+- Providers as TOML plugins (§8.2, §18B) are limited to declarative manifests for discovery, install argv templates and validated pin/activate hints ([docs/PROVIDERS.md](docs/PROVIDERS.md)). Built-in providers stay compiled in; executable/WASM plugins, shell command strings and automatic pin/activate execution are not implemented.
 - Duplicate-clone detection, staleness scoring, and `devtools sync` from a committed lockfile.
 - WSL indexes can be loaded separately into the Windows desktop when the WSL CLI is installed and has already scanned; an explicit action can rescan configured WSL roots. Automatic WSL deployment is not implemented.
 - Unpacked Java, Node, Maven, and Gradle installations can be discovered in common named directories or other `bin` directories and verified explicitly. Other tool families and layouts are not exhaustively covered. Windows batch paths containing shell metacharacters are refused.

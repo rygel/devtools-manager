@@ -17,7 +17,9 @@ C# / .NET 10. Windows, macOS, Linux. The desktop app uses Avalonia 12 and does n
 **`devtools support` prints the authoritative version of everything below** — its markers,
 parsers and manager table come from the same catalogues the scanner uses, its tool categories
 from the registered inventory providers and install managers, and its migration list from
-`MigrationPlanner.FilesFor`, so the documentation cannot drift from the code.
+`MigrationPlanner.FilesFor`, so the documentation cannot drift from the code. User-supplied
+declarative provider manifests are listed separately under `plugins` and never count as
+compiled-in inventory; see [docs/PROVIDERS.md](docs/PROVIDERS.md).
 
 > For the full picture — including which ecosystems are only *detected* and which are not
 > supported at all — see **[ECOSYSTEMS.md](ECOSYSTEMS.md)**.
@@ -420,7 +422,7 @@ Safety properties, all enforced in code rather than convention:
 | `devtools sync [LOCKFILE]` | compare an exported lockfile with this index (`--check` exits 1 on drift; `--apply --yes --plan TOKEN` installs and migrates existing pins) |
 | `devtools undo <plan-id>` | review/apply rollback of a previous audited plan (`--list` shows undoable plans; `--apply --yes --plan TOKEN` executes) |
 | `devtools roots add\|remove\|list` | manage scan roots |
-| `devtools support` | this catalogue, from code |
+| `devtools support` | this catalogue, from code, plus loaded declarative plugin manifests |
 | `devtools version` / `help` | |
 
 Flags:
@@ -518,7 +520,7 @@ Being explicit, because "it didn't do X" should be a documented answer rather th
 - **Incomplete scans retain stale records.** Projects under unavailable roots or unreadable directories remain in the index and are marked stale until a successful rescan. Stale projects are excluded from install and prune plans.
 - **Manually unpacked installations:** scanned roots are checked for conventionally named `jdk-*`, `node-v*`, `apache-maven-*`, and `gradle-*` directories and for Java, Maven, Gradle, or Node executables in other `bin` directories. Arbitrarily named candidates have an unknown version. These entries remain unverified and cannot satisfy requirements until an explicit `verify-toolchain PATH --yes` probe. Windows batch launcher paths containing shell metacharacters are refused.
 - **No MFT/USN fast path.** The portable walk is the only mode (9 s for 141k directories, warm).
-- **No provider plugins.** Providers are compiled in; there is no TOML/WASM extension point.
+- **Provider plugins are declarative TOML manifests only.** Built-in providers stay compiled in; optional `plugins/*.toml` manifests can add version-directory or argv-probe discovery and install argv templates, while `pin` and `activate` remain validated manual hints. Manifest code execution (WASM/scripts), shell command strings and network catalog lookup are not supported. See [docs/PROVIDERS.md](docs/PROVIDERS.md).
 - **No general dependency scanning.** Libraries are intentionally out of scope — this is not an SCA tool. The one exception is a short, curated list of application frameworks (see ECOSYSTEMS.md, "Frameworks"), read from the dependency sections of manifests.
 - **Frameworks are never installed or managed.** A framework is a declared dependency of a project, reported with the version the manifest states; it has no installed/missing status and does not affect exit codes. Toolchains (runtimes, compilers, package managers, build tools) are the things that are installed, resolved against requirements and managed.
 - **`deno.json` is detected and versioned through `.dvmrc`**, but Deno is not installed for you
