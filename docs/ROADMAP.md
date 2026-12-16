@@ -43,7 +43,7 @@ No batch is considered done from a sub-agent summary alone.
 | #3 | Stable project identity across folder moves | Done in `27a41fd` |
 | #4 | Incremental rescans with marker metadata cache | Done in `42df5f7` |
 | #5 | Filesystem watching / journal replay | Done in `a0d7158` (foreground watch slice) |
-| #6 | Labelled corpus and benchmark gates | Queued; benchmark design can start after #4 |
+| #6 | Labelled corpus and benchmark gates | In implementation |
 
 ### Release, CI, and platform validation
 
@@ -68,14 +68,14 @@ No batch is considered done from a sub-agent summary alone.
 | #11 | Single-project pin/unpin creation | Done in `68f573f` |
 | #12 | Prune unused toolchains through owning managers | Done in `5b5066e` |
 | #13 | Opt-in package-cache cleaning | Done in `d528fc2` |
-| #14 | Execute undo/rollback where managers support it | Queued |
-| #15 | Sync/import committed `devtools.lock` | Queued |
+| #14 | Execute undo/rollback where managers support it | In implementation |
+| #15 | Sync/import committed `devtools.lock` | In implementation |
 
 ### Desktop experience
 
 | Issue | Gap | Status |
 |---|---|---|
-| #16 | Dashboard, activity/audit view, disk treemap/toolchain-cache modes, tags/notes/overrides, multi-select bulk actions, global-default toggle | Queued after core identity work |
+| #16 | Dashboard, activity/audit view, disk treemap/toolchain-cache modes, tags/notes/overrides, multi-select bulk actions, global-default toggle | In implementation (dashboard/activity slice) |
 
 ### Ecosystem depth
 
