@@ -39,7 +39,7 @@ No batch is considered done from a sub-agent summary alone.
 
 | Issue | Gap | Status |
 |---|---|---|
-| #2 | Advisory-only launcher requirements reported as missing toolchains | In implementation |
+| #2 | Advisory-only launcher requirements reported as missing toolchains | Done in `9dc3f07` |
 | #3 | Stable project identity across folder moves | In implementation |
 | #4 | Incremental rescans with marker metadata cache | Queued after #3 |
 | #5 | Filesystem watching / journal replay | Queued after #4 |
