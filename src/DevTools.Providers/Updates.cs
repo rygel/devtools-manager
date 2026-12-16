@@ -252,6 +252,14 @@ public static class UpdatePlanner
                 yield return Manual(t, "latest Erlang/OTP",
                     "Install a newer Erlang/OTP release from erlang.org/downloads or your OS package manager; OTP has no documented in-place update command");
                 break;
+            case ToolKind.Python:
+                if (PythonMajorMinor(t.Version) is { } pythonLine)
+                    yield return Manual(t, $"latest Python {pythonLine}",
+                        $"from an elevated shell: winget upgrade --id Python.Python.{pythonLine} -e --silent --accept-package-agreements --accept-source-agreements --disable-interactivity, or install the latest {pythonLine}.x from the official installer at https://www.python.org/downloads/windows/");
+                else
+                    yield return Manual(t, "latest Python",
+                        "Download and run the latest Python 3 installer from https://www.python.org/downloads/windows/; the installed major.minor is unknown, so no winget package id is assumed");
+                break;
             case ToolKind.Go:
                 yield return Manual(t, "latest Go",
                     "Download the release from go.dev/dl and install it; on Linux remove the old /usr/local/go first, never untar over it");
@@ -261,7 +269,8 @@ public static class UpdatePlanner
 
     /// <summary>
     /// The command of the package manager that owns the installation. Homebrew and Scoop run without elevation,
-    /// so they are steps. apt, dnf and pacman need root and Chocolatey needs an elevated shell, so they are manual.
+    /// so they are steps. apt, dnf and pacman need root and Chocolatey and winget need an elevated shell, so they
+    /// are manual.
     /// </summary>
     internal static PlannedStep OwnedStep(Toolchain t, string tool, PackageOwner owner) => owner.Manager switch
     {
@@ -269,6 +278,8 @@ public static class UpdatePlanner
         "scoop" => Run(t, $"latest {tool} via Scoop", "scoop", ["update", owner.Package]),
         "choco" => Manual(t, $"latest {tool} via Chocolatey",
             $"from an elevated shell: choco upgrade {owner.Package} -y"),
+        "winget" => Manual(t, $"latest {tool} via winget",
+            $"from an elevated shell: winget upgrade --id {owner.Package} -e --silent --accept-package-agreements --accept-source-agreements --disable-interactivity"),
         "apt" => Manual(t, $"latest {tool} via apt",
             $"sudo apt-get update && sudo apt-get install --only-upgrade -y {owner.Package}"),
         "dnf" => Manual(t, $"latest {tool} via dnf", $"sudo dnf upgrade -y {owner.Package}"),
@@ -302,6 +313,20 @@ public static class UpdatePlanner
     {
         var parts = version.Split('.', StringSplitOptions.RemoveEmptyEntries).Take(count);
         return string.Join('.', parts.Select(part => new string(part.TakeWhile(char.IsAsciiDigit).ToArray())));
+    }
+
+    /// <summary>"3.12.4" → "3.12". Null when either segment is missing or the stub value 0.0 is seen.</summary>
+    private static string? PythonMajorMinor(string version)
+    {
+        var parts = version.Split('.', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length < 2) return null;
+
+        var major = new string(parts[0].TakeWhile(char.IsAsciiDigit).ToArray());
+        var minor = new string(parts[1].TakeWhile(char.IsAsciiDigit).ToArray());
+        if (major.Length == 0 || minor.Length == 0) return null;
+        if (major == "0" && minor == "0") return null;
+
+        return $"{major}.{minor}";
     }
 
     private static string MiseName(ToolKind tool) => tool switch
