@@ -166,6 +166,10 @@ internal static class Commands
             Out.Line("  " + Out.DimText("skipped") + "   " + stats.Errors + " unreadable");
         if (stats.Partial)
             Out.Line(Out.YellowText("  incomplete scan — previous records for unavailable paths were retained as stale"));
+        foreach (var diagnostic in snapshot.Diagnostics.Where(d => d.Code.StartsWith("plugin-", StringComparison.Ordinal)))
+            Out.Line(Out.YellowText("  plugin: ") + diagnostic.Message +
+                     (diagnostic.FilePath is null ? "" : Out.DimText("  (" + diagnostic.FilePath +
+                         (diagnostic.Line is > 0 ? ":" + diagnostic.Line : "") + ")")));
 
         Out.Line();
         Out.Line("  " + Out.BoldText(stats.ProjectsFound + " projects") +
@@ -2846,7 +2850,7 @@ internal static class Commands
 
     // ---------------------------------------------------------------- support
 
-    public static int Support(Args args)
+    public static int Support(Args args, PluginCatalog? plugins = null)
     {
         var ecosystems = MarkerCatalog.MarkersByEcosystem
             .OrderBy(pair => pair.Key)
@@ -2854,7 +2858,11 @@ internal static class Commands
 
         var parsers = ProjectScanner.Defaults().Select(p => new { id = p.Id, ecosystem = p.Ecosystem }).ToList();
 
-        var inventoriedTools = ToolchainInventory.CreateDefault(allowProbing: false).Tools.ToHashSet();
+        // Plugin manifests are user-supplied; they never count as compiled-in inventory.
+        var pluginCatalog = plugins ?? PluginCatalog.LoadDefault();
+        var pluginTools = pluginCatalog.Manifests.Select(manifest => manifest.Tool).ToHashSet();
+
+        var inventoriedTools = ToolchainInventory.CreateBuiltIn(allowProbing: false).Tools.ToHashSet();
         var managedTools = InstallPlanner.Managers.Keys.ToHashSet();
         var advisoryTools = ToolKinds.All
             .Where(tool => !inventoriedTools.Contains(tool) && !managedTools.Contains(tool))
@@ -2871,6 +2879,7 @@ internal static class Commands
             ecosystem = ToolKinds.DisplayEcosystem(ToolKinds.EcosystemOf(tool)),
             category = CategoryOf(tool, inventoriedTools, managedTools),
             inventoried = inventoriedTools.Contains(tool),
+            plugin = pluginTools.Contains(tool),
             managers = InstallPlanner.Managers.TryGetValue(tool, out var toolManagers)
                 ? toolManagers
                 : Array.Empty<string>()
@@ -2900,6 +2909,25 @@ internal static class Commands
                 {
                     tool = ToolKinds.Display(entry.Tool),
                     files = entry.Files
+                }),
+                plugins = pluginCatalog.Manifests.Select(manifest => new
+                {
+                    id = manifest.Id,
+                    tool = ToolKinds.Display(manifest.Tool),
+                    displayName = manifest.DisplayName,
+                    description = manifest.Description ?? "",
+                    manager = manifest.Manager,
+                    roots = manifest.Roots,
+                    installable = manifest.Install is not null,
+                    manifest = manifest.SourcePath
+                }),
+                pluginDiagnostics = pluginCatalog.Diagnostics.Select(diagnostic => new
+                {
+                    severity = diagnostic.Severity.ToString().ToLowerInvariant(),
+                    code = diagnostic.Code,
+                    message = diagnostic.Message,
+                    file = diagnostic.FilePath,
+                    line = diagnostic.Line
                 }),
                 resolutions = Enum.GetNames<ResolutionStatus>(),
                 constraintKinds = Enum.GetNames<Core.Constraints.ConstraintKind>()
@@ -2993,6 +3021,26 @@ internal static class Commands
         Out.Line();
         Out.Line("  " + Out.BoldText("outcomes") + Out.DimText("  " +
                  string.Join(" · ", Enum.GetNames<ResolutionStatus>().Select(ToKebab))));
+
+        if (pluginCatalog.Manifests.Count > 0 || pluginCatalog.Diagnostics.Count > 0)
+        {
+            Out.Line();
+            Out.Line("  " + Out.BoldText("plugins") + Out.DimText("  user-supplied TOML manifests, not built-in inventory"));
+            foreach (var diagnostic in pluginCatalog.Diagnostics)
+                Out.Line("    " + Out.YellowText("⚠ ") + diagnostic.Message +
+                         (diagnostic.FilePath is null ? "" : Out.DimText("  (" + diagnostic.FilePath +
+                             (diagnostic.Line is > 0 ? ":" + diagnostic.Line : "") + ")")));
+            foreach (var manifest in pluginCatalog.Manifests)
+            {
+                var details = new List<string> { manifest.DisplayName, "tool " + ToolKinds.Display(manifest.Tool) };
+                if (manifest.Description is { Length: > 0 } description) details.Add(description);
+                if (manifest.Install is not null) details.Add("install template");
+                if (manifest.Pin is not null) details.Add("pin hint");
+                if (manifest.Activate is not null) details.Add("activate hint");
+                Out.Line("    " + Out.BoldText(manifest.Id) + "  " + Out.DimText(string.Join(" · ", details)));
+            }
+        }
+
         Out.Line();
         return 0;
     }

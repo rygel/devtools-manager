@@ -238,8 +238,10 @@ public static class InstallPlanner
 
     public static bool IsAvailable(string manager) => IsManagerPresent(manager);
 
-    public static InstallPlan Build(MachineView view, string? onlyTool = null, string? onlyVersion = null)    {
+    public static InstallPlan Build(MachineView view, string? onlyTool = null, string? onlyVersion = null, PluginCatalog? plugins = null)
+    {
         var steps = new List<PlannedStep>();
+        var catalog = plugins ?? PluginCatalog.LoadDefault();
 
         var installedByTool = view.Snapshot.Toolchains
             .GroupBy(t => t.Tool)
@@ -254,7 +256,7 @@ public static class InstallPlanner
             installedByTool.TryGetValue(missing.Tool, out var installed);
             var manager = ChooseManager(missing.Tool, installed);
 
-            var step = BuildStep(missing, manager);
+            var step = BuildStep(missing, manager, catalog);
             step.Projects = missing.Projects.ToList();
             if (onlyVersion is null || string.Equals(step.Version, onlyVersion, StringComparison.OrdinalIgnoreCase))
                 steps.Add(step);
@@ -292,7 +294,7 @@ public static class InstallPlanner
         return Convert.ToHexString(SHA256.HashData(buffer.ToArray()))[..16];
     }
 
-    internal static PlannedStep BuildStep(MissingToolchain missing, string manager)
+    internal static PlannedStep BuildStep(MissingToolchain missing, string manager, PluginCatalog? plugins = null)
     {
         var version = CleanVersion(missing);
         var tool = missing.Tool;
@@ -314,6 +316,19 @@ public static class InstallPlanner
                 Manual = true,
                 Hint = $"sdk list java   # then: sdk install java {version}.0.<patch>-tem"
             };
+        }
+
+        // A plugin install template is only consulted when no compiled-in manager applies.
+        if (manager == "manual")
+        {
+            var catalog = plugins ?? PluginCatalog.LoadDefault();
+            var installPlugin = catalog.InstallManifestFor(tool);
+            if (installPlugin?.Install is not null)
+                return PluginInstallStep(installPlugin, tool, version);
+
+            var step = Manual(tool, version);
+            var hintPlugin = catalog.ForTool(tool).FirstOrDefault(manifest => manifest.Pin is not null || manifest.Activate is not null);
+            return hintPlugin is null ? step : WithPluginHints(step, hintPlugin, version);
         }
 
         return manager switch
@@ -452,6 +467,47 @@ public static class InstallPlanner
         Arguments = args.ToList(),
         RequiresNetwork = true
     };
+
+    private static PlannedStep PluginInstallStep(PluginManifest manifest, ToolKind tool, string version)
+    {
+        var argv = manifest.RenderInstall(version);
+        var hints = PluginHintLines(manifest, version);
+        return new PlannedStep
+        {
+            Tool = ToolKinds.Display(tool),
+            Version = version,
+            Description = $"install {ToolKinds.Display(tool)} {version} (plugin {manifest.Id})",
+            FileName = argv[0],
+            Arguments = argv.Skip(1).ToList(),
+            RequiresNetwork = manifest.InstallRequiresNetwork,
+            Hint = hints.Count == 0 ? null : string.Join("; ", hints)
+        };
+    }
+
+    private static PlannedStep WithPluginHints(PlannedStep step, PluginManifest manifest, string version)
+    {
+        var hints = PluginHintLines(manifest, version);
+        if (step.Hint is { Length: > 0 } existing) hints.Add(existing);
+        return new PlannedStep
+        {
+            Tool = step.Tool,
+            Version = step.Version,
+            Description = step.Description,
+            FileName = step.FileName,
+            Arguments = step.Arguments,
+            RequiresNetwork = step.RequiresNetwork,
+            Manual = step.Manual,
+            Hint = hints.Count == 0 ? step.Hint : string.Join("; ", hints)
+        };
+    }
+
+    private static List<string> PluginHintLines(PluginManifest manifest, string version)
+    {
+        var hints = new List<string>();
+        if (manifest.Pin is not null) hints.Add("pin: " + manifest.PinHint(version));
+        if (manifest.Activate is not null) hints.Add("activate: " + manifest.ActivateHint(version));
+        return hints;
+    }
 
     private static PlannedStep Command(string file, string arguments, ToolKind tool, string version, string hint) => new()
     {

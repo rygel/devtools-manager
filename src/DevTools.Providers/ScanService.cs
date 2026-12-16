@@ -78,6 +78,7 @@ public sealed class ScanService
         }
 
         IReadOnlyList<Toolchain> toolchains = [];
+        var pluginDiagnostics = new List<Diagnostic>();
         if (request.IncludeInventory)
         {
             toolchains = await Task.Run(() =>
@@ -86,6 +87,7 @@ public sealed class ScanService
                 if (inventory is ToolchainInventory concrete)
                 {
                     concrete.Context = concrete.Context with { MeasureSizes = request.MeasureToolchains };
+                    pluginDiagnostics.AddRange(concrete.Diagnostics);
                 }
 
                 return inventory.Discover(token);
@@ -125,7 +127,7 @@ public sealed class ScanService
             ConfiguredRoots = walkOptions.Roots,
             Projects = projects.OrderBy(p => p.Path).ToList(),
             Toolchains = toolchains.ToList(),
-            Diagnostics = walk.Diagnostics.Concat(projects.SelectMany(p => p.Diagnostics)).ToList(),
+            Diagnostics = walk.Diagnostics.Concat(projects.SelectMany(p => p.Diagnostics)).Concat(pluginDiagnostics).ToList(),
             Stats = new ScanStats
             {
                 DirsVisited = walk.Stats.DirsVisited,

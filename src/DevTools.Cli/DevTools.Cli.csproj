@@ -15,4 +15,9 @@
     <ProjectReference Include="..\DevTools.Providers\DevTools.Providers.csproj" />
     <ProjectReference Include="..\DevTools.Store\DevTools.Store.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleTo">
+      <_Parameter1>DevTools.Tests</_Parameter1>
+    </AssemblyAttribute>
+  </ItemGroup>
 </Project>
