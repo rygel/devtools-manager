@@ -14,9 +14,10 @@ dotnet run --project src/DevTools.Desktop   open the desktop app
 
 C# / .NET 10. Windows, macOS, Linux. The desktop app uses Avalonia 12 and does not require a browser.
 
-**`devtools support` prints the authoritative version of everything below** — it is generated
-from the same marker catalogue, parser list and manager table the scanner uses, so the
-documentation cannot drift from the code.
+**`devtools support` prints the authoritative version of everything below** — its markers,
+parsers and manager table come from the same catalogues the scanner uses, its tool categories
+from the registered inventory providers and install managers, and its migration list from
+`MigrationPlanner.FilesFor`, so the documentation cannot drift from the code.
 
 > For the full picture — including which ecosystems are only *detected* and which are not
 > supported at all — see **[ECOSYSTEMS.md](ECOSYSTEMS.md)**.
@@ -53,11 +54,27 @@ Existing binaries in `dist/` predate the desktop replacement and have not been r
 | **PHP** | ✅ 1 marker | php |
 | **Dart / Flutter** | ✅ 1 marker | dart |
 | **Elixir** | ✅ 2 markers | elixir |
-| **Scala** | ✅ 2 markers | scala |
+| **Scala** | ✅ 2 markers | scala (sbt advisory in a Scala project) |
 | **Zig** | ✅ 3 markers | zig |
-| **Terraform** | ✅ 5 markers | terraform |
+| **Terraform** | ✅ 4 markers | terraform |
 | **Julia** | ✅ 2 markers | julia |
-| **C / C++** | ✅ 6 markers | cmake, meson, conan |
+| **C / C++** | ✅ 7 markers | cmake, meson, conan (xmake advisory) |
+| **Bazel** | ✅ 4 markers | bazel (advisory; not inventoried) |
+| **Pants** | ✅ 1 marker | pants (advisory; not inventoried) |
+| **Mill** | ✅ 4 markers | mill (advisory; not inventoried) |
+| **Clojure** | ✅ 2 markers | leiningen (advisory; not inventoried) |
+| **Swift** | ✅ 3 markers | swift |
+| **Crystal** | ✅ 2 markers | crystal (advisory) |
+| **Gleam** | ✅ 1 marker | gleam |
+| **Nim** | ✅ 4 markers | nim |
+| **R** | ✅ 3 markers | r |
+| **Pascal** | ✅ 4 markers | — (fpc, lazbuild inventoried from PATH) |
+| **Haskell** | ✅ 4 markers | — (ghc, cabal, stack inventoried from PATH) |
+| **OCaml** | ✅ 2 markers | — (ocaml inventoried from PATH) |
+| **D** | ✅ 2 markers | — (dmd inventoried from PATH) |
+| **Perl** | ✅ 4 markers | — (perl inventoried from PATH) |
+| **Lua** | ✅ 3 markers | — (lua inventoried from PATH) |
+| **Erlang** | ✅ 3 markers | erlang |
 | **Nix** | ✅ detected only | — |
 | **Containers** | ✅ detected, base image reported | — (not managed) |
 
@@ -90,6 +107,18 @@ matching is by name only — no file is opened during discovery.
 | **pants** | `pants.toml` |
 | **mill** | `build.mill` · `build.mill.scala` · `build.mill.yaml` · `.mill-version` |
 | **clojure** | `project.clj` · `deps.edn` |
+| **pascal** | `fpmake.pp` · `*.lpi` · `*.lpk` · `*.lpr` |
+| **swift** | `Package.swift` · `Package.resolved` · `.swift-version` |
+| **crystal** | `shard.yml` · `shard.lock` |
+| **gleam** | `gleam.toml` |
+| **nim** | `nim.cfg` · `config.nims` · `nimble.lock` · `*.nimble` |
+| **r** | `renv.lock` · `.Rprofile` · `*.Rproj` |
+| **haskell** | `stack.yaml` · `cabal.project` · `hie.yaml` · `*.cabal` |
+| **ocaml** | `dune-project` · `*.opam` |
+| **erlang** | `rebar.config` · `rebar.lock` · `erlang.mk` |
+| **d** | `dub.json` · `dub.sdl` |
+| **perl** | `cpanfile` · `Makefile.PL` · `Build.PL` · `.perl-version` |
+| **lua** | `.luarc.json` · `.luacheckrc` · `*.rockspec` |
 | **nix** | `flake.nix` · `shell.nix` · `devenv.nix` |
 | **container** | `Dockerfile` · `docker-compose.yml` · `docker-compose.yaml` · `compose.yaml` · `compose.yml` |
 
@@ -140,6 +169,7 @@ threshold the directory is stored as **suppressed** with the reason, never silen
 | `composer.json` → `require.php` | php | range or alternatives |
 | `pubspec.yaml` → `environment.sdk` | dart | range |
 | `mix.exs` → `elixir:` | elixir | `~> 1.15` (pessimistic, same series) |
+| `rebar.config` → `{minimum_otp_vsn, "x"}` | erlang | **floor** (`>= x`) |
 | `build.sbt` → `scalaVersion :=` | scala | exact |
 | `//> using scala` in `*.scala` | scala | exact (scala-cli) |
 | `build.gradle(.kts)` → `kotlin("jvm") version` / `id("…kotlin.jvm") version` / `kotlin_version` | kotlin | exact (partial DSL read) |
@@ -167,7 +197,7 @@ threshold the directory is stored as **suppressed** with the reason, never silen
 | `gleam.toml` → `gleam` | gleam | as written |
 | `*.nimble` → `requires "nim …"` | nim | as written |
 | `DESCRIPTION` → `Depends: R (…)` | r | as written |
-| `.tool-versions` / `mise.toml` / `.mise.toml` | any managed tool | asdf / mise pins |
+| `.tool-versions` / `mise.toml` / `.mise.toml` | node, pnpm, yarn, bun, deno, jdk, maven, gradle, python, uv, go, rust, ruby, php, erlang | asdf / mise pins |
 | `Dockerfile` → `FROM …jdk…` | — | informational diagnostic only |
 
 **Precedence**, highest first: user override (reserved) → version-manager pin file → build
@@ -198,12 +228,21 @@ Contradictions are reported, not resolved: `.nvmrc: 18` against `engines: >=20` 
 | **ruby** | rbenv, rvm, asdf, mise, PATH | directory name, `ruby --version` |
 | **php / dart** | PATH | `--version` |
 | **elixir** | asdf, mise, PATH | `Elixir x.y.z` from `elixir --version` |
+| **erlang** | asdf, mise, PATH | OTP version from `OTP_VERSION`/`erl`, falling back to rebar3/ERTS reporting |
 | **scala** | asdf, mise, PATH | `scala -version` |
 | **kotlin** | SDKMAN, PATH | `kotlinc -version` |
 | **zig** | zvm (`~/.zvm`), asdf, mise, PATH | directory name, `zig version` |
 | **terraform** | tfenv (`~/.tfenv/versions`), asdf, mise, PATH | `terraform version` |
 | **julia** | asdf, mise, PATH | `julia --version` |
 | **cmake / meson / conan** | PATH | `--version` |
+| **fpc / lazbuild** | PATH | `fpc -iV`, `lazbuild --version` |
+| **swift / crystal / gleam / nim / R / dmd** | PATH | the executable's `--version` output |
+| **ghc / cabal / stack** | PATH | `--numeric-version` |
+| **ocaml** | PATH | `ocaml -version` |
+| **perl / lua** | PATH | `perl -v`, `lua -v` |
+
+Bazel, Pants, xmake, Mill, sbt and Leiningen are parsed from project files as advisory
+declarations only; they are not inventoried or installed.
 
 Guarantees: every probe has a 5 s timeout, stdin closed, runs from a neutral temp directory (so
 `mvn`/`dotnet` cannot pick up project-local config), and is deduplicated by
@@ -358,7 +397,7 @@ Safety properties, all enforced in code rather than convention:
 | `devtools toolchains` | every installed toolchain |
 | `devtools export --format mise --project PATH` | that project's own declarations as a `mise.toml` (plain versions only; ranges, java and tools without a mise registry entry are listed as comments, advisory CI/engines values are ignored) |
 | `devtools audit PATH` | known vulnerabilities (osv.dev) in the project's locked dependencies from `package-lock.json` (lockfile v2/v3), `Cargo.lock` registry crates, `uv.lock` PyPI packages and `Gemfile.lock` gems from rubygems.org. Running it sends each package's ecosystem, name and version to api.osv.dev and nothing else. Only lockfiles are read, because a manifest range does not say what is installed. A failed lookup is reported as incomplete, never as clean; `--strict` exits 1 on findings or an incomplete result, `--json` for scripts |
-| `devtools eol` | end-of-life status of installed toolchains from the local cache; `--refresh` fetches it from endoflife.date (the only command that contacts the network for this), `--json` for scripts |
+| `devtools eol` | end-of-life status of installed toolchains from the local cache; `--refresh` fetches it from endoflife.date, `--json` for scripts |
 | `devtools ignore <path>` / `unignore <path>` | hide an indexed project from lists and plans, or restore it; the choice survives rescans and is written to the audit log |
 | `devtools verify-toolchain <path>` | preview a version probe for an unverified installation; use `--yes` to run it |
 | `devtools probe-effective <project-path> <tool>` | preview a project-directory version probe; `--yes` runs it using the current process environment |
@@ -482,7 +521,7 @@ Being explicit, because "it didn't do X" should be a documented answer rather th
 - **Environment inventories remain separate.** A scan records Windows, Linux, macOS, or the WSL distribution name; a known index from another environment is refused. Matching means a toolchain is available in that inventory, not that a normal project shell has been verified to select it.
 - **`prune --apply` uses the Windows Recycle Bin or Linux `gio trash`**, behind `--yes` and the token printed by the current dry run, and refuses unsafe paths. Repeat the same filters with `--apply --yes --plan TOKEN`; changed target lists require review. Apply is unavailable when no supported trash service is available. `--measure` reports logical file bytes for each target; unreadable targets report an unavailable size.
 - **Prune JSON format:** `prune --json` returns an object containing the overall `plan` and a `targets` array with per-target plan tokens and availability. Adding `--apply --yes --plan TOKEN` runs the reviewed operation and returns its results as JSON.
-- **No telemetry, no cloud, no account.** Network is touched only by `install --apply`.
+- **No telemetry, no cloud, no account.** The commands that contact the network are explicit: `audit` sends package names and versions to api.osv.dev, `eol --refresh`, `outdated --refresh` and `update --refresh` fetch release data from endoflife.date, and `install --apply` / `update --apply` run the selected managers whose install or update commands use the network. The desktop app's optional end-of-life lookup also contacts endoflife.date. Dry runs, scans and migration stay local.
 - **No `devtools sync`** from a committed lockfile — `export` writes one, nothing consumes it yet.
 
 ---
@@ -524,8 +563,9 @@ pruning policy, confidence scoring, and an end-to-end walk over a real temporary
 
 - Requirements are resolved **offline**: a Maven parent POM that is not in the local repository
   becomes `unknown`, never a network fetch.
-- The index is JSON (~1.6 MB at 3,000 projects), behind `JsonStore` if it ever needs to become
-  SQLite.
+- Durable state lives in one SQLite database (`devtools.db`, WAL mode): the latest index snapshot,
+  configuration, scan history and append-only audit log. Legacy `index.json`, `config.json` and
+  `audit.jsonl` files are imported once and renamed `*.migrated`.
 - Version detection trusts a directory name when it is unambiguous and probes the binary when it
   is not; a pathologically renamed install directory can still be misread.
 

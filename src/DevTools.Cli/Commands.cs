@@ -1757,6 +1757,33 @@ internal static class Commands
 
         var parsers = ProjectScanner.Defaults().Select(p => new { id = p.Id, ecosystem = p.Ecosystem }).ToList();
 
+        var inventoriedTools = ToolchainInventory.CreateDefault(allowProbing: false).Tools.ToHashSet();
+        var managedTools = InstallPlanner.Managers.Keys.ToHashSet();
+        var advisoryTools = ToolKinds.All
+            .Where(tool => !inventoriedTools.Contains(tool) && !managedTools.Contains(tool))
+            .ToHashSet();
+
+        static string CategoryOf(ToolKind tool, HashSet<ToolKind> inventoried, HashSet<ToolKind> managed) =>
+            inventoried.Contains(tool) ? "inventoried"
+            : managed.Contains(tool) ? "managed"
+            : "advisory";
+
+        var tools = ToolKinds.All.Select(tool => new
+        {
+            tool = ToolKinds.Display(tool),
+            ecosystem = ToolKinds.DisplayEcosystem(ToolKinds.EcosystemOf(tool)),
+            category = CategoryOf(tool, inventoriedTools, managedTools),
+            inventoried = inventoriedTools.Contains(tool),
+            managers = InstallPlanner.Managers.TryGetValue(tool, out var toolManagers)
+                ? toolManagers
+                : Array.Empty<string>()
+        }).ToList();
+
+        var migration = ToolKinds.All
+            .Select(tool => new { Tool = tool, Files = MigrationPlanner.FilesFor(tool) })
+            .Where(entry => entry.Files.Count > 0)
+            .ToList();
+
         if (args.Json)
         {
             JsonOut.Write(new
@@ -1767,15 +1794,16 @@ internal static class Commands
                     markers = pair.Value,
                     suffixMarkers = pair.Key == Ecosystem.DotNet ? MarkerCatalog.ProjectFileSuffixes : []
                 }),
-                tools = ToolKinds.All.Select(tool => new
-                {
-                    tool = ToolKinds.Display(tool),
-                    ecosystem = ToolKinds.DisplayEcosystem(ToolKinds.EcosystemOf(tool))
-                }),
+                tools,
                 managers = InstallPlanner.Managers.ToDictionary(
                     pair => ToolKinds.Display(pair.Key),
                     pair => pair.Value.Select(name => new { name, available = InstallPlanner.IsAvailable(name) })),
                 parsers,
+                migration = migration.Select(entry => new
+                {
+                    tool = ToolKinds.Display(entry.Tool),
+                    files = entry.Files
+                }),
                 resolutions = Enum.GetNames<ResolutionStatus>(),
                 constraintKinds = Enum.GetNames<Core.Constraints.ConstraintKind>()
             });
@@ -1803,15 +1831,34 @@ internal static class Commands
 
         Out.Line();
 
-        var byEcosystem = ToolKinds.All
-            .GroupBy(ToolKinds.EcosystemOf)
-            .OrderBy(group => group.Key);
-
-        Out.Line("  " + Out.BoldText("tools") + Out.DimText("  installed versions are discovered and matched"));
-        foreach (var group in byEcosystem)
+        Out.Line("  " + Out.BoldText("tools") + Out.DimText("  inventoried and managed tools are tracked; advisory tools are declared in project files only"));
+        Out.Line("    " + Out.BoldText("inventoried") + Out.DimText("  installed versions are discovered and matched"));
+        foreach (var group in inventoriedTools.GroupBy(ToolKinds.EcosystemOf).OrderBy(group => group.Key))
         {
-            WriteWrapped("    " + ToolKinds.DisplayEcosystem(group.Key).PadRight(10) + "  ",
-                string.Join(" · ", group.Select(ToolKinds.Display)), new string(' ', 16));
+            WriteWrapped("      " + ToolKinds.DisplayEcosystem(group.Key).PadRight(10) + "  ",
+                string.Join(" · ", group.OrderBy(ToolKinds.Display).Select(ToolKinds.Display)), new string(' ', 18));
+        }
+
+        if (managedTools.Any(tool => !inventoriedTools.Contains(tool)))
+        {
+            Out.Line();
+            Out.Line("    " + Out.BoldText("managed") + Out.DimText("  driven by an install manager"));
+            foreach (var group in managedTools
+                         .Where(tool => !inventoriedTools.Contains(tool))
+                         .GroupBy(ToolKinds.EcosystemOf)
+                         .OrderBy(group => group.Key))
+            {
+                WriteWrapped("      " + ToolKinds.DisplayEcosystem(group.Key).PadRight(10) + "  ",
+                    string.Join(" · ", group.OrderBy(ToolKinds.Display).Select(ToolKinds.Display)), new string(' ', 18));
+            }
+        }
+
+        Out.Line();
+        Out.Line("    " + Out.BoldText("advisory") + Out.DimText("  declared in project files only; not inventoried or installed"));
+        foreach (var group in advisoryTools.GroupBy(ToolKinds.EcosystemOf).OrderBy(group => group.Key))
+        {
+            WriteWrapped("      " + ToolKinds.DisplayEcosystem(group.Key).PadRight(10) + "  ",
+                string.Join(" · ", group.OrderBy(ToolKinds.Display).Select(ToolKinds.Display)), new string(' ', 18));
         }
 
         Out.Line();
@@ -1832,13 +1879,10 @@ internal static class Commands
 
         Out.Line();
         Out.Line("  " + Out.BoldText("migration") + Out.DimText("  files `devtools migrate` can rewrite"));
-        foreach (var tool in new[] { ToolKind.Node, ToolKind.Python, ToolKind.Jdk, ToolKind.Ruby, ToolKind.DotNetSdk })
+        foreach (var entry in migration)
         {
-            var files = MigrationPlanner.FilesFor(tool);
-            if (files.Count == 0) continue;
-
-            WriteWrapped("    " + ToolKinds.Display(tool).PadRight(10) + "  ",
-                string.Join(" · ", files), new string(' ', 16));
+            WriteWrapped("    " + ToolKinds.Display(entry.Tool).PadRight(10) + "  ",
+                string.Join(" · ", entry.Files), new string(' ', 16));
         }
 
         Out.Line();

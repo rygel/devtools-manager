@@ -1535,7 +1535,7 @@ What shipped, and where it deliberately departs from the design above.
 | Designed | Shipped | Why it still works |
 |---|---|---|
 | Rust core + Tauri | C# / .NET 10: libraries, CLI and Avalonia desktop application | Owner's requirement. |
-| SQLite (WAL) | JSON snapshot, atomically replaced | 3,000 projects → 1.6 MB, loads in ~0.4 s. Behind `JsonStore`, so swapping in SQLite later is one class. |
+| SQLite (WAL) | SQLite `devtools.db` (WAL mode): latest snapshot, config, scan history and audit in one database | Matches the design; legacy `index.json`, `config.json` and `audit.jsonl` are imported once in a transaction and renamed `*.migrated`. |
 | Tauri desktop app | Avalonia 12 desktop app | C# UI with no browser or WebView. |
 | `devtoolsd` daemon | In-process CLI and desktop app | No background daemon. |
 | USN/MFT fast path | Not implemented | The portable walk already meets the budget; the fast path remains the optimisation for whole-volume scans. |
