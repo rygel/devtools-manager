@@ -68,7 +68,7 @@ No batch is considered done from a sub-agent summary alone.
 | #11 | Single-project pin/unpin creation | Done in `68f573f` |
 | #12 | Prune unused toolchains through owning managers | Done in `5b5066e` |
 | #13 | Opt-in package-cache cleaning | Done in `d528fc2` |
-| #14 | Execute undo/rollback where managers support it | In implementation |
+| #14 | Execute undo/rollback where managers support it | Done in `60e50a2` |
 | #15 | Sync/import committed `devtools.lock` | Done in `7aada25` |
 
 ### Desktop experience

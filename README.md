@@ -415,6 +415,7 @@ Safety properties, all enforced in code rather than convention:
 | `devtools disk` | disk usage by project |
 | `devtools export` | emit `mise` / `sdkmanrc` / `lock` |
 | `devtools sync [LOCKFILE]` | compare an exported lockfile with this index (`--check` exits 1 on drift; `--apply --yes --plan TOKEN` installs and migrates existing pins) |
+| `devtools undo <plan-id>` | review/apply rollback of a previous audited plan (`--list` shows undoable plans; `--apply --yes --plan TOKEN` executes) |
 | `devtools roots add\|remove\|list` | manage scan roots |
 | `devtools support` | this catalogue, from code |
 | `devtools version` / `help` | |
