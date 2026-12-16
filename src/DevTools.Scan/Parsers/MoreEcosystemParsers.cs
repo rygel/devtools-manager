@@ -157,3 +157,43 @@ public sealed class RParser : IProjectParser
             Provenance.FileOf("DESCRIPTION", ParserText.LineOf(text, depends.Index), "Depends: R")));
     }
 }
+
+/// <summary>
+/// Erlang. The one verified version declaration is rebar3's <c>{minimum_otp_vsn, "17.4"}</c>
+/// in <c>rebar.config</c>, documented as a floor that makes the build fail on older OTP.
+/// <c>rebar.lock</c> records dependencies, <c>erlang.mk</c> declares no OTP version, and
+/// <c>rebar.config.script</c> is evaluated Erlang code; none of those is read for a
+/// requirement, so they stay detection-only. Legacy rebar2 keys and <c>erl_opts</c> regex
+/// platform defines are also not a project OTP requirement and are deliberately ignored.
+/// </summary>
+public sealed class ErlangParser : IProjectParser
+{
+    // Anchored at the start of a line so a commented-out tuple ("% {minimum_otp_vsn, ...}")
+    // is not mistaken for a declaration. Trailing "%" comments are allowed.
+    private static readonly Regex MinimumOtp = new(
+        @"^[ \t]*\{[ \t]*minimum_otp_vsn[ \t]*,[ \t]*""([^""\r\n]+)""[ \t]*\}[ \t]*\.[ \t]*(?:%[^\r\n]*)?\r?$",
+        RegexOptions.Compiled | RegexOptions.Multiline);
+
+    public string Id => "erlang";
+
+    public Ecosystem Ecosystem => Ecosystem.Erlang;
+
+    public void Extract(ProjectContext context)
+    {
+        context.Tag(Ecosystem.Erlang);
+
+        if (context.Fs.FileExists("rebar.lock")) context.Lockfiles.Add("rebar.lock");
+
+        var text = context.Read("rebar.config");
+        if (text is null) return;
+
+        var match = MinimumOtp.Match(text);
+        if (!match.Success) return;
+
+        var minimum = match.Groups[1].Value.Trim();
+        if (minimum.Length == 0) return;
+
+        context.Add(Requirement.Declared(ToolKind.Erlang, ">= " + minimum,
+            Provenance.FileOf("rebar.config", ParserText.LineOf(text, match.Index), "minimum_otp_vsn")));
+    }
+}

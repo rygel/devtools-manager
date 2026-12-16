@@ -336,6 +336,151 @@ public sealed class ElixirProvider : IToolchainProvider
     }
 }
 
+/// <summary>
+/// Erlang/OTP. Prefers the OTP release reported by a non-interactive <c>erl -eval</c>
+/// probe (reading the documented OTP_VERSION file for the full version, or the major
+/// release when that file is absent); if that fails, asks rebar3 which OTP it runs on;
+/// if that also fails, records the exact ERTS/emulator version printed by
+/// <c>erl -version</c>. Every probe is a direct argv call with no shell, closed stdin
+/// and the context timeout.
+/// </summary>
+public sealed class ErlangProvider : IToolchainProvider
+{
+    internal const string OtpReleaseExpression =
+        "V = case file:read_file(filename:join([code:root_dir(), \"releases\", erlang:system_info(otp_release), \"OTP_VERSION\"])) of " +
+        "{ok, Bin} -> binary_to_list(Bin); _ -> erlang:system_info(otp_release) end, io:format(\"~s~n\", [V]), halt().";
+
+    private static readonly Regex OtpVersion = new(
+        @"^(?:R\d+[A-Za-z0-9]*|\d+(?:\.\d+)*)(?:[-+][A-Za-z0-9.-]+)?$",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    private static readonly Regex RebarOtp = new(
+        @"\bon\s+Erlang/OTP\s+(?<version>\S+)",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    private readonly Func<string, string?> _locate;
+    private readonly string _home;
+
+    public ErlangProvider() : this(PathSolver.Which, PlatformPaths.Home) { }
+
+    internal ErlangProvider(Func<string, string?> locate, string? home = null)
+    {
+        _locate = locate;
+        _home = home ?? PlatformPaths.Home;
+    }
+
+    public ToolKind Tool => ToolKind.Erlang;
+
+    public IEnumerable<Toolchain> Discover(ProviderContext context)
+    {
+        foreach (var (root, manager) in new (string, string)[]
+                 {
+                     (Path.Combine(_home, ".asdf", "installs", "erlang"), "asdf"),
+                     (Path.Combine(_home, ".local", "share", "mise", "installs", "erlang"), "mise")
+                 })
+        {
+            foreach (var directory in InventoryHelpers.SafeDirectories(root))
+            {
+                var version = InventoryHelpers.VersionFromName(Path.GetFileName(directory));
+                if (version is null) continue;
+
+                yield return InventoryHelpers.Create(ToolKind.Erlang, version, directory, manager,
+                    Path.GetFileName(directory));
+            }
+        }
+
+        if (!context.AllowProbing) yield break;
+
+        var erl = _locate("erl");
+        var rebar3 = _locate("rebar3");
+
+        if (erl is not null)
+        {
+            var otpResult = context.Runner.Run(erl, ["-noshell", "-noinput", "-eval", OtpReleaseExpression],
+                context.ProbeTimeout, ProcessRunner.NeutralWorkingDirectory);
+            if (otpResult.Succeeded && ParseOtpRelease(otpResult.StdOut) is { } otp)
+            {
+                yield return InventoryHelpers.Create(ToolKind.Erlang, otp.Version,
+                    Path.GetDirectoryName(erl) ?? erl, "system", otp.Raw, isGlobalDefault: true);
+                yield break;
+            }
+        }
+
+        if (rebar3 is not null)
+        {
+            var rebarResult = context.Runner.Run(rebar3, ["version"], context.ProbeTimeout,
+                ProcessRunner.NeutralWorkingDirectory);
+            if (rebarResult.Succeeded && ParseRebar3Otp(rebarResult.StdOut) is { } rebarOtp)
+            {
+                var path = erl is not null ? Path.GetDirectoryName(erl) ?? erl : Path.GetDirectoryName(rebar3) ?? rebar3;
+                yield return InventoryHelpers.Create(ToolKind.Erlang, rebarOtp.Version,
+                    path, "system", rebarOtp.Raw, isGlobalDefault: true);
+                yield break;
+            }
+        }
+
+        if (erl is null) yield break;
+
+        var versionResult = context.Runner.Run(erl, ["-version"], context.ProbeTimeout,
+            ProcessRunner.NeutralWorkingDirectory);
+        if (!versionResult.Succeeded) yield break;
+
+        var reported = FirstLine(versionResult.Combined);
+        var erlangVersion = InventoryHelpers.VersionTokenIn(versionResult.Combined);
+        if (erlangVersion is null) yield break;
+
+        yield return InventoryHelpers.Create(ToolKind.Erlang, erlangVersion,
+            Path.GetDirectoryName(erl) ?? erl, "system", reported ?? erlangVersion,
+            isGlobalDefault: true,
+            healthDetail: "OTP release could not be verified; recorded the ERTS version reported by erl -version");
+    }
+
+    /// <summary>Reads one OTP version token; the OTP_VERSION "**" patch marker is dropped from Version but kept in Raw.</summary>
+    internal static (string Version, string Raw)? ParseOtpRelease(string? output)
+    {
+        if (string.IsNullOrWhiteSpace(output)) return null;
+
+        foreach (var line in output.Replace("\r\n", "\n").Split('\n'))
+        {
+            var raw = line.Trim();
+            if (raw.Length == 0) continue;
+
+            var candidate = raw.EndsWith("**", StringComparison.Ordinal) ? raw[..^2].TrimEnd() : raw;
+            if (OtpVersion.IsMatch(candidate)) return (candidate, raw);
+        }
+
+        return null;
+    }
+
+    /// <summary>Reads the OTP release from rebar3's documented "on Erlang/OTP &lt;release&gt; Erts ..." line.</summary>
+    internal static (string Version, string Raw)? ParseRebar3Otp(string? output)
+    {
+        if (string.IsNullOrWhiteSpace(output)) return null;
+
+        foreach (var line in output.Replace("\r\n", "\n").Split('\n'))
+        {
+            var raw = line.Trim();
+            if (raw.Length == 0) continue;
+
+            var match = RebarOtp.Match(raw);
+            if (!match.Success) continue;
+
+            var version = match.Groups["version"].Value;
+            if (OtpVersion.IsMatch(version)) return (version, raw);
+        }
+
+        return null;
+    }
+
+    private static string? FirstLine(string? output)
+    {
+        if (string.IsNullOrWhiteSpace(output)) return null;
+        return output.Replace("\r\n", "\n").Split('\n')
+            .Select(line => line.Trim())
+            .FirstOrDefault(line => line.Length > 0);
+    }
+}
+
 /// <summary>Toolchains installed as plain version directories by a manager.</summary>
 public sealed class VersionDirectoryProvider : IToolchainProvider
 {

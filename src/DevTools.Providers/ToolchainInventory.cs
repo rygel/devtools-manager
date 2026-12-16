@@ -38,6 +38,7 @@ public sealed class ToolchainInventory : IToolchainInventory
             new PathProbeProvider(ToolKind.Php, "php"),
             new PathProbeProvider(ToolKind.Dart, "dart"),
             new ElixirProvider(),
+            new ErlangProvider(),
             new PathProbeProvider(ToolKind.Scala, "scala", "-version"),
             new PathProbeProvider(ToolKind.Kotlin, "kotlinc", "-version"),
             new PathProbeProvider(ToolKind.Zig, "zig", "version"),

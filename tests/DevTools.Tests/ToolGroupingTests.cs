@@ -9,8 +9,9 @@ namespace DevTools.Tests;
 [Collection("Avalonia")]
 public sealed class ToolGroupingTests
 {
-    // No Simple Icons entry exists for these: they show a letter tile on purpose.
-    private static readonly HashSet<ToolKind> Unlogoed = [ToolKind.Meson, ToolKind.Pants, ToolKind.Xmake, ToolKind.Mill, ToolKind.Sbt, ToolKind.Leiningen, ToolKind.Fpc];
+    // These show a letter tile on purpose: the listed build systems have no logo in ToolIcons,
+    // and Erlang's logo is not wired in yet, so no invented mark is used.
+    private static readonly HashSet<ToolKind> Unlogoed = [ToolKind.Meson, ToolKind.Pants, ToolKind.Xmake, ToolKind.Mill, ToolKind.Sbt, ToolKind.Leiningen, ToolKind.Fpc, ToolKind.Erlang];
 
     private static readonly MachineView Machine = MachineView.Build(new IndexSnapshot());
 

@@ -50,7 +50,7 @@ public sealed class ProjectScanner
         new RParser(),
         new EcosystemOnlyParser(Ecosystem.Haskell, "haskell"),
         new EcosystemOnlyParser(Ecosystem.OCaml, "ocaml"),
-        new EcosystemOnlyParser(Ecosystem.Erlang, "erlang"),
+        new ErlangParser(),
         new EcosystemOnlyParser(Ecosystem.D, "d"),
         new EcosystemOnlyParser(Ecosystem.Perl, "perl"),
         new EcosystemOnlyParser(Ecosystem.Lua, "lua")

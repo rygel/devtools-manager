@@ -169,7 +169,8 @@ public sealed class VersionPinParser : IProjectParser
         ["go"] = ToolKind.Go,
         ["rust"] = ToolKind.Rustc,
         ["ruby"] = ToolKind.Ruby,
-        ["php"] = ToolKind.Php
+        ["php"] = ToolKind.Php,
+        ["erlang"] = ToolKind.Erlang
     };
 
     public string Id => "pins";

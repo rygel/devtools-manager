@@ -178,6 +178,7 @@ public static class UpdatePlanner
         ToolKind.Maven => "mvn",
         ToolKind.Dmd => "dmd",
         ToolKind.R => "R",
+        ToolKind.Erlang => "erl",
         _ => ToolKinds.Display(tool)
     };
 
@@ -243,6 +244,13 @@ public static class UpdatePlanner
             case ToolKind.DotNetSdk:
                 yield return Manual(t, $"latest .NET SDK {major}",
                     $"winget upgrade --id Microsoft.DotNet.SDK.{major} (elevated), or dotnet-install -Channel {major}.0 for a per-user install");
+                break;
+            case ToolKind.Erlang:
+                // Erlang/OTP documents no self-update command: a new release is installed
+                // from https://www.erlang.org/downloads (or the OS package manager), not
+                // upgraded in place. asdf and mise installs use their rules above.
+                yield return Manual(t, "latest Erlang/OTP",
+                    "Install a newer Erlang/OTP release from erlang.org/downloads or your OS package manager; OTP has no documented in-place update command");
                 break;
             case ToolKind.Go:
                 yield return Manual(t, "latest Go",
