@@ -10,13 +10,14 @@ namespace DevTools.Store;
 /// </summary>
 public static class GlobalDefaultExecution
 {
-    public static ActionRun Apply(SqliteStore store, ToolKind tool, string toolchainPath, string token, ActionPorts? ports = null)
+    public static ActionRun Apply(SqliteStore store, ToolKind tool, string toolchainPath, bool confirmed, string? token, ActionPorts? ports = null)
     {
         var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         return ActionExecutor.Apply(store, new ActionRequest
         {
             Title = "global default",
             Token = token,
+            Confirmed = confirmed,
             Plan = snapshot =>
             {
                 if (snapshot is null) return ActionPlan.IndexUnavailable();

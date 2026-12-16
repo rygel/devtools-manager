@@ -246,7 +246,7 @@ public sealed class ToolchainPruneTests
                 Toolchains = [Installed(ToolKind.Python, "3.12.4", "uv", "/uv/python/3.12.4")]
             });
 
-            var result = ToolchainPruneExecution.Apply(store, null, "stale-token");
+            var result = ToolchainPruneExecution.Apply(store, null, confirmed: true, "stale-token");
 
             Assert.False(result.Succeeded);
             Assert.Contains("changed", result.Error, StringComparison.OrdinalIgnoreCase);
@@ -275,7 +275,7 @@ public sealed class ToolchainPruneTests
             var step = Assert.Single(plan.Steps);
             Assert.True(step.Manual);
 
-            var result = ToolchainPruneExecution.Apply(store, null, plan.Plan);
+            var result = ToolchainPruneExecution.Apply(store, null, confirmed: true, plan.Plan);
 
             Assert.True(result.Succeeded);
             var item = Assert.Single(result.Items);
@@ -316,12 +316,12 @@ public sealed class ToolchainPruneTests
             var store = new SqliteStore(Path.Combine(root, "store"));
             store.Save(new IndexSnapshot { Toolchains = [] });
 
-            var wrongToken = ToolchainPruneExecution.Apply(store, null, "not-the-empty-plan-token");
+            var wrongToken = ToolchainPruneExecution.Apply(store, null, confirmed: true, "not-the-empty-plan-token");
             Assert.False(wrongToken.Succeeded);
             Assert.Contains("changed", wrongToken.Error, StringComparison.OrdinalIgnoreCase);
             Assert.Empty(store.ReadAudit());
 
-            var result = ToolchainPruneExecution.Apply(store, null, plan.Plan);
+            var result = ToolchainPruneExecution.Apply(store, null, confirmed: true, plan.Plan);
             Assert.True(result.Succeeded);
             Assert.Empty(result.Items);
             Assert.Null(result.Error);

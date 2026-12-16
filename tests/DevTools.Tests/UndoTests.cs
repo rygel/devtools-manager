@@ -45,7 +45,7 @@ public sealed class UndoTests
         var options = new MigrationOptions { Tool = ToolKind.Node, Target = "24" };
         var plan = MigrationPlanner.Plan(snapshot.Projects, options);
         var edit = Assert.Single(plan.Edits);
-        var applied = MigrationExecution.Apply(store, options, plan.Fingerprint);
+        var applied = MigrationExecution.Apply(store, options, confirmed: true, plan.Fingerprint);
         Assert.True(applied.Succeeded, applied.Error);
         Assert.False(originalBytes.AsSpan().SequenceEqual(File.ReadAllBytes(file)));
         return (store, record, file, originalBytes, edit.After);
@@ -282,7 +282,7 @@ public sealed class UndoTests
                 Assert.Single(UpdatePlanner.Build([previous], null, _ => true).Steps)));
             store.Save(new IndexSnapshot { Toolchains = [previous] });
             var prunePlan = ToolchainPrunePlanner.Build(MachineView.Build(store.Load()!));
-            var prune = ToolchainPruneExecution.Apply(store, null, prunePlan.Plan, ports);
+            var prune = ToolchainPruneExecution.Apply(store, null, confirmed: true, prunePlan.Plan, ports);
             Assert.True(prune.Succeeded, prune.Error);
             var pruneId = Assert.Single(store.ReadAudit(), entry => entry.Action == "prune-toolchain" && entry.Outcome == "ok").PlanId;
             runner.Calls.Clear();

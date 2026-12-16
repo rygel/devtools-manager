@@ -8,7 +8,7 @@ public sealed record InstallResult(bool Succeeded, IReadOnlyList<InstallItemResu
 /// <summary>Applies a reviewed installation plan through the <see cref="ActionExecutor"/>.</summary>
 public static class InstallExecution
 {
-    public static InstallResult Apply(SqliteStore store, string? tool, string? version, string fingerprint,
+    public static InstallResult Apply(SqliteStore store, string? tool, string? version, bool confirmed, string? fingerprint,
         ActionPorts? ports = null, CancellationToken cancellationToken = default)
     {
         IReadOnlyList<PlannedStep> steps = [];
@@ -16,6 +16,7 @@ public static class InstallExecution
         {
             Title = "installation",
             Token = fingerprint,
+            Confirmed = confirmed,
             Plan = snapshot =>
             {
                 if (snapshot is null) return ActionPlan.IndexUnavailable();

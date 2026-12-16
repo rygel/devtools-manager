@@ -402,7 +402,7 @@ public sealed class MigrationPlanTests : IDisposable
         var options = new MigrationOptions { Tool = ToolKind.Node, Target = "24" };
         var plan = MigrationPlanner.Plan([project], options);
         File.WriteAllText(file, "20.11.0\n");
-        var result = MigrationExecution.Apply(store, options, plan.Fingerprint);
+        var result = MigrationExecution.Apply(store, options, confirmed: true, plan.Fingerprint);
         Assert.False(result.Succeeded);
         Assert.Contains("changed", result.Error);
         Assert.Equal("20.11.0\n", File.ReadAllText(file));
@@ -419,7 +419,7 @@ public sealed class MigrationPlanTests : IDisposable
         store.Save(new IndexSnapshot { Projects = [project] });
         var options = new MigrationOptions { Tool = ToolKind.Node, Target = "24" };
         var plan = MigrationPlanner.Plan([project], options);
-        var result = MigrationExecution.Apply(store, options, plan.Fingerprint);
+        var result = MigrationExecution.Apply(store, options, confirmed: true, plan.Fingerprint);
         Assert.True(result.Succeeded, result.Error);
         Assert.Equal("24\n", File.ReadAllText(file));
         Assert.Equal("18.20.2\n", File.ReadAllText(Assert.Single(Directory.GetFiles(result.BackupDirectory!))));
@@ -437,7 +437,7 @@ public sealed class MigrationPlanTests : IDisposable
         var options = new MigrationOptions { Tool = ToolKind.Gradle, Target = "9.1.0" };
         var plan = MigrationPlanner.Plan([project], options);
         Assert.Single(plan.Edits);
-        var result = MigrationExecution.Apply(store, options, plan.Fingerprint);
+        var result = MigrationExecution.Apply(store, options, confirmed: true, plan.Fingerprint);
         Assert.True(result.Succeeded, result.Error);
         Assert.Contains("gradle-9.1.0-bin.zip", File.ReadAllText(file));
         Assert.Contains("gradle-8.8-bin.zip", File.ReadAllText(Assert.Single(Directory.GetFiles(result.BackupDirectory!))));

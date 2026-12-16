@@ -177,7 +177,7 @@ public sealed partial class MainWindow
     {
         if (plan.FileName is null) return;
         var toolchain = row.Toolchain;
-        var run = await Task.Run(() => GlobalDefaultExecution.Apply(_store, toolchain.Tool, toolchain.Path, plan.Token));
+        var run = await Task.Run(() => GlobalDefaultExecution.Apply(_store, toolchain.Tool, toolchain.Path, confirmed: true, plan.Token));
         _status.Text = run.Error ?? string.Join(" ", run.Items.Select(item => item.Message));
     }
 }

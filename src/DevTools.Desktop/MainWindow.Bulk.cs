@@ -300,7 +300,7 @@ public sealed partial class MainWindow
         UpdateBulkControls();
         try
         {
-            var result = await Task.Run(() => MigrationExecution.Apply(_store, options, token, projectPaths));
+            var result = await Task.Run(() => MigrationExecution.Apply(_store, options, confirmed: true, token, projectPaths));
             if (_disposed) return;
             InvalidateBulkMigration();
             if (result.Succeeded)
@@ -411,7 +411,7 @@ public sealed partial class MainWindow
         {
             foreach (var site in sites)
             {
-                var siteResult = await Task.Run(() => CleanupExecution.Apply(_store, site.ProjectPath, null, null, site.Fingerprint));
+                var siteResult = await Task.Run(() => CleanupExecution.Apply(_store, site.ProjectPath, null, null, confirmed: true, site.Fingerprint));
                 if (_disposed) return;
                 moved += siteResult.Items.Count(item => item.Moved);
                 if (siteResult.Error is not null)

@@ -12,13 +12,14 @@ public static class MigrationExecution
     /// Apply a reviewed migration. When <paramref name="projectPaths"/> is given, only those
     /// projects participate in planning and changing files; null keeps the CLI-wide behavior.
     /// </summary>
-    public static MigrationResult Apply(SqliteStore store, MigrationOptions options, string fingerprint,
+    public static MigrationResult Apply(SqliteStore store, MigrationOptions options, bool confirmed, string? fingerprint,
         IReadOnlyCollection<string>? projectPaths = null)
     {
         var run = ActionExecutor.Apply(store, new ActionRequest
         {
             Title = "migration",
             Token = fingerprint,
+            Confirmed = confirmed,
             Plan = snapshot =>
             {
                 if (snapshot is null) return ActionPlan.IndexUnavailable();

@@ -10,12 +10,13 @@ public sealed record CleanupResult(bool Succeeded, IReadOnlyList<CleanupItemResu
 public static class CleanupExecution
 {
     public static CleanupResult Apply(SqliteStore store, string? projectPath, DateTimeOffset? olderThan,
-        string? artifactName, string fingerprint, ActionPorts? ports = null)
+        string? artifactName, bool confirmed, string? fingerprint, ActionPorts? ports = null)
     {
         var run = ActionExecutor.Apply(store, new ActionRequest
         {
             Title = "cleanup",
             Token = fingerprint,
+            Confirmed = confirmed,
             Plan = snapshot =>
             {
                 if (snapshot is null) return ActionPlan.IndexUnavailable();

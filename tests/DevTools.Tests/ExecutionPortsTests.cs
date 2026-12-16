@@ -45,7 +45,7 @@ public sealed class ExecutionPortsTests : IDisposable
         _store.Save(snapshot);
         var plan = InstallPlanner.Build(MachineView.Build(snapshot));
 
-        var result = InstallExecution.Apply(_store, null, null, plan.Plan, Ports);
+        var result = InstallExecution.Apply(_store, null, null, confirmed: true, plan.Plan, Ports);
 
         Assert.True(result.Succeeded, result.Error);
         Assert.Equal("ok", Assert.Single(result.Items).Outcome);
@@ -64,7 +64,7 @@ public sealed class ExecutionPortsTests : IDisposable
         _store.Save(snapshot);
         var plan = UpdatePlanner.Build(MachineView.Build(snapshot));
 
-        var result = UpdateExecution.Apply(_store, null, plan.Plan, ports: Ports);
+        var result = UpdateExecution.Apply(_store, null, confirmed: true, plan.Plan, ports: Ports);
 
         Assert.True(result.Succeeded, result.Error);
         var call = Assert.Single(_runner.Calls);
@@ -84,7 +84,7 @@ public sealed class ExecutionPortsTests : IDisposable
         _store.Save(snapshot);
         var plan = ToolchainPrunePlanner.Build(MachineView.Build(snapshot));
 
-        var result = ToolchainPruneExecution.Apply(_store, null, plan.Plan, Ports);
+        var result = ToolchainPruneExecution.Apply(_store, null, confirmed: true, plan.Plan, Ports);
 
         Assert.True(result.Succeeded, result.Error);
         var call = Assert.Single(_runner.Calls);
@@ -107,7 +107,7 @@ public sealed class ExecutionPortsTests : IDisposable
         }));
         var token = SyncPlanner.Build(snapshot, lockfile).Token;
 
-        var result = SyncExecution.Apply(_store, lockfile, token, Ports);
+        var result = SyncExecution.Apply(_store, lockfile, confirmed: true, token, Ports);
 
         Assert.True(result.Succeeded, result.Error);
         var item = Assert.Single(result.Items);
@@ -128,7 +128,7 @@ public sealed class ExecutionPortsTests : IDisposable
         _store.Save(new IndexSnapshot { Projects = [project] });
         var fingerprint = ArtifactCleanup.Fingerprint(ArtifactCleanup.Plan([project], projectPath));
 
-        var result = CleanupExecution.Apply(_store, projectPath, null, null, fingerprint, Ports);
+        var result = CleanupExecution.Apply(_store, projectPath, null, null, confirmed: true, fingerprint, Ports);
 
         Assert.True(result.Succeeded, result.Error);
         Assert.True(Assert.Single(result.Items).Moved);

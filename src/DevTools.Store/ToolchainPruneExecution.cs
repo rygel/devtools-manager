@@ -23,13 +23,14 @@ public sealed record ToolchainPruneResult(
 public static class ToolchainPruneExecution
 {
     public static ToolchainPruneResult Apply(SqliteStore store, IReadOnlyCollection<string>? forceProjects,
-        string fingerprint, ActionPorts? ports = null, CancellationToken cancellationToken = default)
+        bool confirmed, string? fingerprint, ActionPorts? ports = null, CancellationToken cancellationToken = default)
     {
         List<ToolchainPruneStep> steps = [];
         var run = ActionExecutor.Apply(store, new ActionRequest
         {
             Title = "toolchain prune",
             Token = fingerprint,
+            Confirmed = confirmed,
             Plan = snapshot =>
             {
                 if (snapshot is null) return ActionPlan.IndexUnavailable();

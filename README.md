@@ -448,6 +448,19 @@ Flags:
 Exit codes: `0` fine · `1` problems found · `2` error. `doctor` and `show` returning `1` makes
 them usable in a pre-commit hook.
 
+The commands that change the machine (`install`, `update`, `prune`, `clean-cache`, `undo`, `sync`,
+`pin`, `migrate`, `default`) share one review gate. Without `--apply` they print the plan, its token
+and the exact command that applies it, and change nothing. With `--apply` they need `--yes` and the
+`--plan TOKEN` of the current plan. With `--json`, stdout holds only JSON: the plan on a dry run, and
+on apply one result shape for every command:
+
+```json
+{ "refused": false, "succeeded": true, "error": null, "backupDirectory": "...", "items": [ ... ] }
+```
+
+`refused` is true when nothing ran (no `--yes`, a changed plan, bad arguments, no index). Null
+fields are left out. Exit codes for these commands: `0` succeeded · `1` a step failed · `2` refused.
+
 ---
 
 ## 9. Desktop app

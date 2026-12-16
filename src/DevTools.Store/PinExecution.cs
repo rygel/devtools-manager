@@ -9,12 +9,13 @@ public sealed record PinApplyResult(bool Succeeded, IReadOnlyList<PinItemResult>
 /// <summary>Applies a reviewed pin through the <see cref="ActionExecutor"/>: one native pin file is created or updated.</summary>
 public static class PinExecution
 {
-    public static PinApplyResult Apply(SqliteStore store, ToolKind tool, string target, string? requestedPath, string fingerprint)
+    public static PinApplyResult Apply(SqliteStore store, ToolKind tool, string target, string? requestedPath, bool confirmed, string? fingerprint)
     {
         var run = ActionExecutor.Apply(store, new ActionRequest
         {
             Title = "pin",
             Token = fingerprint,
+            Confirmed = confirmed,
             Plan = snapshot =>
             {
                 if (snapshot is null) return ActionPlan.IndexUnavailable();

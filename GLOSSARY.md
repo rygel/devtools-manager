@@ -49,3 +49,11 @@ commands: install, update, uninstall, reinstall and set default. Code: `VersionM
 
 **Installable**: a tool one of whose preferred managers documents an install command for it. The
 CLI's `devtools support` and the desktop Supported page both use this one definition.
+
+**Reviewed command**: a CLI command that changes the machine only after review: a dry run shows
+the plan and its token, and `--apply --yes --plan TOKEN` runs that plan if it has not changed. Code:
+`Commands.Reviewed` in `DevTools.Cli`.
+
+**CLI contract**: the JSON records the CLI writes and other programs read, with the serializer
+both sides use. The desktop app reads a WSL distribution through it. Code: `CliJson`, `CliApplied`,
+`CliCleanupPlan`, `CliMigrationPlan`.

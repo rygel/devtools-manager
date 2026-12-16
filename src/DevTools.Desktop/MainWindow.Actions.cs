@@ -205,7 +205,7 @@ public sealed partial class MainWindow
             if (choice.Distribution is null)
             {
                 var token = _installCancellation.Token;
-                var result = await Task.Run(() => InstallExecution.Apply(_store, choice.Step.Tool, choice.Step.Version, choice.Step.Plan, cancellationToken: token));
+                var result = await Task.Run(() => InstallExecution.Apply(_store, choice.Step.Tool, choice.Step.Version, confirmed: true, choice.Step.Plan, cancellationToken: token));
                 _status.Text = result.Error ?? string.Join("; ", result.Items.Select(item => item.Message));
             }
             else
@@ -293,7 +293,7 @@ public sealed partial class MainWindow
         { _status.Text = "Cleanup inspection failed: " + ex.Message; }
     }
 
-    private static CleanupRow MakeCleanup(ArtifactTarget? local, WslCleanupTarget? remote, string projectPath, string? distribution,
+    private static CleanupRow MakeCleanup(ArtifactTarget? local, CliCleanupTarget? remote, string projectPath, string? distribution,
         string path, long? bytes, bool available)
     {
         var size = bytes is null ? "size unavailable" : FormatBytes(bytes);
@@ -323,7 +323,7 @@ public sealed partial class MainWindow
             {
                 var token = ArtifactCleanup.Fingerprint([target]);
                 var result = await Task.Run(() => CleanupExecution.Apply(_store, target.Project.Path, null,
-                    Path.GetFileName(target.Directory), token));
+                    Path.GetFileName(target.Directory), confirmed: true, token));
                 if (result.Items.Any(item => item.Moved)) LoadSnapshot();
                 _status.Text = (result.Error ?? string.Join(" ", result.Items.Select(item => item.Message))) +
                     (result.Succeeded ? " Rescan to refresh disk measurements." : "");

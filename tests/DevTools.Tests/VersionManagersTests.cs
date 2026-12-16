@@ -125,7 +125,7 @@ public sealed class VersionManagersTests
             var runner = new RecordingRunner();
             var ports = new ActionPorts { Runner = runner };
 
-            var run = GlobalDefaultExecution.Apply(store, ToolKind.Node, "/fnm/node/22.1.0", plan.Token, ports);
+            var run = GlobalDefaultExecution.Apply(store, ToolKind.Node, "/fnm/node/22.1.0", confirmed: true, plan.Token, ports);
 
             Assert.True(run.Succeeded, run.Error);
             Assert.Equal("fnm default 22.1.0", Assert.Single(runner.Calls));

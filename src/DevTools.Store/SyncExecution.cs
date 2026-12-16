@@ -12,7 +12,7 @@ public sealed record SyncApplyResult(bool Succeeded, IReadOnlyList<SyncItemResul
 /// </summary>
 public static class SyncExecution
 {
-    public static SyncApplyResult Apply(SqliteStore store, SyncLockfile lockfile, string? token,
+    public static SyncApplyResult Apply(SqliteStore store, SyncLockfile lockfile, bool confirmed, string? token,
         ActionPorts? ports = null, CancellationToken cancellationToken = default)
     {
         SyncPlan? sync = null;
@@ -20,6 +20,7 @@ public static class SyncExecution
         {
             Title = "sync",
             Token = token,
+            Confirmed = confirmed,
             Plan = snapshot =>
             {
                 if (snapshot is null) return ActionPlan.IndexUnavailable();

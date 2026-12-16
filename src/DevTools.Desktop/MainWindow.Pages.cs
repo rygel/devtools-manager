@@ -618,7 +618,7 @@ public sealed partial class MainWindow
                 {
                     var remote = await Task.Run(() => new WslSnapshots().MigrationPlan(environment.Distribution, options));
                     if (remote.Plan is null) { _status.Text = remote.Error ?? "Could not read the WSL plan."; return; }
-                    _migrationToken = remote.Plan.Token;
+                    _migrationToken = remote.Plan.Plan;
                     _migrationDistribution = environment.Distribution;
                     count = remote.Plan.Edits.Count;
                     rows = remote.Plan.Edits.Select(edit => MakeEdit(edit.Project, edit.Path, edit.Change, edit.Before, edit.After))
@@ -647,7 +647,7 @@ public sealed partial class MainWindow
             {
                 if (distribution is null)
                 {
-                    var result = await Task.Run(() => MigrationExecution.Apply(_store, options, token));
+                    var result = await Task.Run(() => MigrationExecution.Apply(_store, options, confirmed: true, token));
                     _status.Text = (result.Error ?? $"Updated {result.Items.Count} files; rescan to refresh the index.") + " Backups: " + result.BackupDirectory;
                 }
                 else

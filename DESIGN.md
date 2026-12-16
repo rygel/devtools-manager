@@ -892,6 +892,15 @@ step and its outcome after it, and stop when the audit log cannot be written. Ea
 builds its plan and maps the run to its own result type. Processes and the trash are reached
 through the `ActionPorts` (`IProcessRunner`, `ITrash`), so tests replace them with fakes.
 
+Every execution takes the confirmation and the reviewed token as arguments, so the executor is the
+only place that checks them. The CLI side is one gate too (`DevTools.Cli/Commands.Reviewed.cs`):
+each reviewed command supplies its plan (JSON, text, token) and its apply call, and the gate decides
+dry run versus apply, prints the apply command with the user's own filters, and writes every apply
+outcome as one `CliApplied` record (exit 0 succeeded, 1 a step failed, 2 refused). The JSON the CLI
+writes and the JSON the desktop reads back from a WSL distribution are the same records in
+`DevTools.Providers/CliContract.cs`, serialized with one `CliJson` option set; round-trip tests run
+the real CLI behind `WslSnapshots` so a renamed field fails a test.
+
 ### 10.2 Action catalogue (v1.1)
 
 | Action | Step kind | Safety |

@@ -8,7 +8,7 @@ public static class UpdateExecution
 {
     /// <param name="stepToken">When set, only the step with this single-step token runs (the fingerprint then covers that step).</param>
     /// <param name="releases">The release data the plan was built with. It and <paramref name="outdatedOnly"/> must match the dry run, or the token will not.</param>
-    public static InstallResult Apply(SqliteStore store, string? tool, string fingerprint, string? stepToken = null,
+    public static InstallResult Apply(SqliteStore store, string? tool, bool confirmed, string? fingerprint, string? stepToken = null,
         IReadOnlyDictionary<ToolKind, IReadOnlyList<EolCycle>>? releases = null, bool outdatedOnly = false,
         ActionPorts? ports = null, CancellationToken cancellationToken = default)
     {
@@ -17,6 +17,7 @@ public static class UpdateExecution
         {
             Title = "update",
             Token = fingerprint,
+            Confirmed = confirmed,
             Plan = snapshot =>
             {
                 if (snapshot is null) return ActionPlan.IndexUnavailable();
