@@ -17,6 +17,7 @@ public static class Program
             return args.Command switch
             {
                 "scan" => await Commands.Scan(args),
+                "watch" => await Commands.Watch(args),
                 "list" or "ls" => Commands.List(args),
                 "show" => Commands.Show(args),
                 "doctor" => Commands.Doctor(args),

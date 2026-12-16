@@ -199,6 +199,128 @@ internal static class Commands
         return 0;
     }
 
+    // ---------------------------------------------------------------- watch
+
+    public static async Task<int> Watch(Args args)
+    {
+        var store = Store();
+        using var scanLock = store.TryAcquireScanLock();
+        if (scanLock is null)
+        {
+            Out.Line(Out.RedText("Another scan is already using this index."));
+            return 2;
+        }
+
+        var config = store.LoadConfig();
+        var previous = store.Load();
+
+        var roots = args.Positional.Count > 0
+            ? args.Positional.Select(PlatformPaths.Expand).ToList()
+            : config.Roots.ToList();
+
+        if (roots.Count == 0)
+        {
+            roots = StoreConfig.WithDefaults().Roots.ToList();
+            if (roots.Count == 0)
+            {
+                Out.Line(Out.RedText("No scan roots configured."));
+                Out.Line("Add one:  " + Out.BoldText("devtools roots add C:\\Develop"));
+                return 2;
+            }
+        }
+
+        var pathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        var missing = roots.Where(root => !Directory.Exists(root)).Distinct(pathComparer).ToList();
+        if (missing.Count > 0)
+        {
+            Out.Line(Out.RedText("watch root does not exist: ") + string.Join(", ", missing));
+            return 2;
+        }
+
+        var request = new ScanRequest
+        {
+            Roots = roots,
+            MaxDepth = args.GetNumber("depth", config.MaxDepth),
+            IncludeInventory = !args.Has("no-inventory"),
+            AllowProbing = !args.Has("no-probe"),
+            MeasureSizes = args.Has("measure"),
+            MeasureToolchains = args.Has("measure"),
+            Excludes = config.Excludes,
+            FollowSymlinks = args.Has("follow-symlinks")
+        };
+
+        using var watcher = new RootWatcher(new RootWatcherOptions
+        {
+            Roots = roots,
+            Excludes = config.Excludes,
+            Debounce = RootWatcherOptions.DefaultDebounce
+        });
+        using var stop = new CancellationTokenSource();
+        ConsoleCancelEventHandler cancelHandler = (_, e) =>
+        {
+            e.Cancel = true;
+            stop.Cancel();
+        };
+        Console.CancelKeyPress += cancelHandler;
+
+        Out.Line();
+        Out.Line("  " + Out.DimText("watching") + "  " + string.Join(", ", roots) + "  (foreground - Ctrl+C to stop)");
+        Out.Line("  " + Out.DimText("debounce") + "  " + (int)RootWatcherOptions.DefaultDebounce.TotalMilliseconds + " ms  -  opt-in marker watch");
+        Out.Line();
+
+        var scanService = new ScanService();
+        try
+        {
+            await watcher.RunAsync(async (batch, token) =>
+            {
+                if (batch.FullRescanRequired)
+                    Out.Line("  " + Out.YellowText("watcher: ") + (batch.Reason ?? "missed-event risk") + " - running a full rescan");
+                else
+                    Out.Line("  " + Out.DimText("changed: ") + batch.Paths.Count + " marker path" + (batch.Paths.Count == 1 ? "" : "s"));
+
+                var batchRequest = new ScanRequest
+                {
+                    Roots = roots,
+                    MaxDepth = request.MaxDepth,
+                    IncludeInventory = request.IncludeInventory,
+                    AllowProbing = request.AllowProbing,
+                    MeasureSizes = request.MeasureSizes,
+                    MeasureToolchains = request.MeasureToolchains,
+                    Excludes = request.Excludes,
+                    FollowSymlinks = request.FollowSymlinks,
+                    CancellationToken = token
+                };
+
+                var started = Stopwatch.StartNew();
+                var snapshot = await scanService.ScanAsync(batchRequest, previous);
+                started.Stop();
+
+                store.Save(snapshot);
+                previous = snapshot;
+
+                config.Roots = roots;
+                config.Initialised = true;
+                config.MaxDepth = batchRequest.MaxDepth;
+                store.SaveConfig(config);
+
+                var view = MachineView.Build(snapshot);
+                Out.Line("  " + Out.DimText("rescanned") + " in " + FormatDuration(started.Elapsed) + "  -  " +
+                         Out.BoldText(snapshot.Stats.ProjectsFound + " projects") +
+                         " (" + view.Stats.ActiveProjects + " active, " +
+                         view.Stats.ProjectsWithProblems + " with problems)" +
+                         (snapshot.Stats.Partial ? "  " + Out.YellowText("incomplete") : ""));
+                Out.Line();
+            }, stop.Token);
+        }
+        finally
+        {
+            Console.CancelKeyPress -= cancelHandler;
+        }
+
+        Out.Line("  watcher stopped");
+        return 0;
+    }
+
     // ---------------------------------------------------------------- list
 
     public static int List(Args args)
@@ -2328,6 +2450,7 @@ internal static class Commands
         Out.Line("      --measure                   also measure project + artifact size");
         Out.Line("      --no-inventory              skip toolchain discovery");
         Out.Line("      --json                      machine-readable output");
+        Out.Line("    devtools watch [roots.]       foreground: debounce marker changes and rescan (Ctrl+C stops)");
         Out.Line();
         Out.Line("  " + Out.DimText("DIAGNOSIS"));
         Out.Line("    devtools list                 all projects with toolchain status");
