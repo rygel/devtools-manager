@@ -410,6 +410,31 @@ public sealed class MigrationPlanTests : IDisposable
     }
 
     [Fact]
+    public void StaleProjectsAreNeverPlannedAndASelectionNarrowsThePlan()
+    {
+        ProjectRecord At(string name, bool stale = false)
+        {
+            Write(name + "/.nvmrc", "18.20.2\n");
+            var project = Project();
+            project.Key = project.Path = Path.Combine(_root, name);
+            project.Name = name;
+            project.Stale = stale;
+            return project;
+        }
+
+        ProjectRecord[] projects = [At("api"), At("web"), At("old", stale: true)];
+
+        var all = MigrationPlanner.Plan(projects, new MigrationOptions { Tool = ToolKind.Node, Target = "24" });
+        Assert.Equal(["api", "web"], all.Edits.Select(edit => edit.ProjectName).Order());
+
+        var selected = MigrationPlanner.Plan(projects, new MigrationOptions
+        {
+            Tool = ToolKind.Node, Target = "24", ProjectPaths = [Path.Combine(_root, "web"), Path.Combine(_root, "old")]
+        });
+        Assert.Equal("web", Assert.Single(selected.Edits).ProjectName);
+    }
+
+    [Fact]
     public void ReviewedMigrationWritesBackupAndAudit()
     {
         var file = Write("api/.nvmrc", "18.20.2\n");

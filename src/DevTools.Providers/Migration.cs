@@ -24,6 +24,9 @@ public sealed class MigrationOptions
     /// a pin, and silently narrowing it would break their published package.
     /// </summary>
     public bool IncludeRanges { get; init; }
+
+    /// <summary>Only these projects, by path, when the user selected some. Null plans every current project.</summary>
+    public IReadOnlyCollection<string>? ProjectPaths { get; init; }
 }
 
 public sealed class FileEdit
@@ -129,7 +132,9 @@ public static class MigrationPlanner
         var plan = new MigrationPlan { Tool = options.Tool, Target = options.Target };
         var plannedCharacters = 0L;
 
-        foreach (var project in projects.Where(p => p.State == ProjectState.Active))
+        var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        var selected = options.ProjectPaths is null ? null : new HashSet<string>(options.ProjectPaths, comparer);
+        foreach (var project in projects.Where(p => p.IsCurrent && (selected is null || selected.Contains(p.Path))))
         {
             if (options.From is not null && !MatchesFrom(project, options)) continue;
 

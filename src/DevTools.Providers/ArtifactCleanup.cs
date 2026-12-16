@@ -175,7 +175,7 @@ public static class ArtifactCleanup
         var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         var selectedPath = projectPath is null ? null : Path.TrimEndingDirectorySeparator(Path.GetFullPath(projectPath));
         var results = new List<ArtifactTarget>();
-        foreach (var project in projects.Where(p => p.State == ProjectState.Active && !p.Stale))
+        foreach (var project in projects.Where(p => p.IsCurrent))
         {
             cancellationToken.ThrowIfCancellationRequested();
             var path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(project.Path));

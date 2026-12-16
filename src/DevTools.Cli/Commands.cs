@@ -77,63 +77,23 @@ internal static partial class Commands
 
     public static async Task<int> Scan(Args args)
     {
-        var store = Store();
-        using var scanLock = store.TryAcquireScanLock();
-        if (scanLock is null)
-        {
-            Out.Line(Out.RedText("Another scan is already using this index."));
-            return 2;
-        }
-        var config = store.LoadConfig();
-        var previous = store.Load();
-
-        var roots = args.Positional.Count > 0
-            ? args.Positional.Select(PlatformPaths.Expand).ToList()
-            : config.Roots.ToList();
-
-        if (roots.Count == 0)
-        {
-            roots = StoreConfig.WithDefaults().Roots.ToList();
-            if (roots.Count == 0)
-            {
-                Out.Line(Out.RedText("No scan roots configured."));
-                Out.Line("Add one:  " + Out.BoldText("devtools roots add C:\\Develop"));
-                return 2;
-            }
-        }
-
-        var request = new ScanRequest
-        {
-            Roots = roots,
-            MaxDepth = args.GetNumber("depth", config.MaxDepth),
-            IncludeInventory = !args.Has("no-inventory"),
-            AllowProbing = !args.Has("no-probe"),
-            MeasureSizes = args.Has("measure"),
-            MeasureToolchains = args.Has("measure"),
-            Excludes = config.Excludes,
-            FollowSymlinks = args.Has("follow-symlinks")
-        };
-
+        var scan = new IndexScan(Store());
+        var options = ScanOptions(args);
         if (!args.Json)
         {
+            var planned = scan.Roots(options);
             Out.Line();
-            Out.Line("  " + Out.DimText("roots") + "  " + string.Join(", ", roots));
+            Out.Line("  " + Out.DimText("roots") + "  " + string.Join(", ", planned));
             Out.Line("  " + Out.DimText("mode") + "   walk · inventory " +
-                     (request.IncludeInventory ? "on" : "off") +
-                     (request.MeasureSizes ? " · measuring sizes" : ""));
+                     (options.IncludeInventory ? "on" : "off") +
+                     (options.Measure == true ? " · measuring sizes" : ""));
             Out.Line();
         }
 
         var stopwatch = Stopwatch.StartNew();
-        var snapshot = await new ScanService().ScanAsync(request, previous);
+        var result = await scan.RunAsync(options);
         stopwatch.Stop();
-
-        store.Save(snapshot);
-
-        config.Roots = roots;
-        config.Initialised = true;
-        config.MaxDepth = request.MaxDepth;
-        store.SaveConfig(config);
+        if (result.Snapshot is not { } snapshot) return Refuse(args, result.Error ?? IndexScan.NoRoots);
 
         var view = MachineView.Build(snapshot);
 
@@ -208,30 +168,10 @@ internal static partial class Commands
     public static async Task<int> Watch(Args args)
     {
         var store = Store();
-        using var scanLock = store.TryAcquireScanLock();
-        if (scanLock is null)
-        {
-            Out.Line(Out.RedText("Another scan is already using this index."));
-            return 2;
-        }
-
-        var config = store.LoadConfig();
-        var previous = store.Load();
-
-        var roots = args.Positional.Count > 0
-            ? args.Positional.Select(PlatformPaths.Expand).ToList()
-            : config.Roots.ToList();
-
-        if (roots.Count == 0)
-        {
-            roots = StoreConfig.WithDefaults().Roots.ToList();
-            if (roots.Count == 0)
-            {
-                Out.Line(Out.RedText("No scan roots configured."));
-                Out.Line("Add one:  " + Out.BoldText("devtools roots add C:\\Develop"));
-                return 2;
-            }
-        }
+        var scan = new IndexScan(store);
+        var options = ScanOptions(args);
+        var roots = scan.Roots(options).ToList();
+        if (roots.Count == 0) return Refuse(args, IndexScan.NoRoots);
 
         var pathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
         var missing = roots.Where(root => !Directory.Exists(root)).Distinct(pathComparer).ToList();
@@ -241,18 +181,7 @@ internal static partial class Commands
             return 2;
         }
 
-        var request = new ScanRequest
-        {
-            Roots = roots,
-            MaxDepth = args.GetNumber("depth", config.MaxDepth),
-            IncludeInventory = !args.Has("no-inventory"),
-            AllowProbing = !args.Has("no-probe"),
-            MeasureSizes = args.Has("measure"),
-            MeasureToolchains = args.Has("measure"),
-            Excludes = config.Excludes,
-            FollowSymlinks = args.Has("follow-symlinks")
-        };
-
+        var config = store.LoadConfig();
         using var watcher = new RootWatcher(new RootWatcherOptions
         {
             Roots = roots,
@@ -272,7 +201,6 @@ internal static partial class Commands
         Out.Line("  " + Out.DimText("debounce") + "  " + (int)RootWatcherOptions.DefaultDebounce.TotalMilliseconds + " ms  -  opt-in marker watch");
         Out.Line();
 
-        var scanService = new ScanService();
         try
         {
             await watcher.RunAsync(async (batch, token) =>
@@ -282,30 +210,16 @@ internal static partial class Commands
                 else
                     Out.Line("  " + Out.DimText("changed: ") + batch.Paths.Count + " marker path" + (batch.Paths.Count == 1 ? "" : "s"));
 
-                var batchRequest = new ScanRequest
-                {
-                    Roots = roots,
-                    MaxDepth = request.MaxDepth,
-                    IncludeInventory = request.IncludeInventory,
-                    AllowProbing = request.AllowProbing,
-                    MeasureSizes = request.MeasureSizes,
-                    MeasureToolchains = request.MeasureToolchains,
-                    Excludes = request.Excludes,
-                    FollowSymlinks = request.FollowSymlinks,
-                    CancellationToken = token
-                };
-
+                // Each rescan takes the index lock only while it runs, so reviewed commands can apply between rescans.
                 var started = Stopwatch.StartNew();
-                var snapshot = await scanService.ScanAsync(batchRequest, previous);
+                var result = await scan.RunAsync(options with { Roots = roots, CancellationToken = token });
                 started.Stop();
-
-                store.Save(snapshot);
-                previous = snapshot;
-
-                config.Roots = roots;
-                config.Initialised = true;
-                config.MaxDepth = batchRequest.MaxDepth;
-                store.SaveConfig(config);
+                if (result.Snapshot is not { } snapshot)
+                {
+                    Out.Line("  " + Out.YellowText("rescan skipped: ") + result.Error);
+                    Out.Line();
+                    return;
+                }
 
                 var view = MachineView.Build(snapshot);
                 Out.Line("  " + Out.DimText("rescanned") + " in " + FormatDuration(started.Elapsed) + "  -  " +
@@ -324,6 +238,17 @@ internal static partial class Commands
         Out.Line("  watcher stopped");
         return 0;
     }
+
+    /// <summary>Scan flags as one run's overrides; anything not given comes from the stored configuration.</summary>
+    private static IndexScanOptions ScanOptions(Args args) => new()
+    {
+        Roots = args.Positional.Count > 0 ? args.Positional : null,
+        MaxDepth = args.Value("depth") is { } depth && int.TryParse(depth, out var parsed) ? parsed : null,
+        FollowSymlinks = args.Has("follow-symlinks") ? true : null,
+        Measure = args.Has("measure") ? true : null,
+        IncludeInventory = !args.Has("no-inventory"),
+        AllowProbing = !args.Has("no-probe")
+    };
 
     // ---------------------------------------------------------------- list
 
@@ -572,7 +497,7 @@ internal static partial class Commands
         var snapshot = Store().Load();
         if (snapshot is null) return RequireScan(args);
         var groups = snapshot.Projects
-            .Where(p => p.State == ProjectState.Active && !p.Stale)
+            .Where(p => p.IsCurrent)
             .SelectMany(p => p.Frameworks.Select(f => (Project: p, Framework: f)))
             .GroupBy(x => x.Framework.Id)
             .Select(g => (Id: g.Key, First: g.First().Framework, Projects: g.Select(x => x.Project.DisplayName).Distinct().Count(),
@@ -1170,7 +1095,7 @@ internal static partial class Commands
         if (snapshot is null) return RequireScan(args);
         var path = Path.GetFullPath(PlatformPaths.Expand(args.Positional[0]));
         var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        var project = snapshot.Projects.FirstOrDefault(p => !p.Stale && p.State == ProjectState.Active &&
+        var project = snapshot.Projects.FirstOrDefault(p => p.IsCurrent &&
             string.Equals(Path.TrimEndingDirectorySeparator(p.Path), Path.TrimEndingDirectorySeparator(path), comparison));
         if (project is null) return Usage(args, "No current indexed project at that path.");
         var executable = PathSolver.Which(command.Value.Command);
@@ -2303,7 +2228,7 @@ internal static partial class Commands
         return Reviewed(args,
             () =>
             {
-                var plan = MigrationPlanner.Plan(snapshot.Projects.Where(p => !p.Stale), options);
+                var plan = MigrationPlanner.Plan(snapshot.Projects, options);
                 var json = new CliMigrationPlan(ToolKinds.Display(tool), options.Target, plan.Fingerprint, plan.ProjectsAffected,
                     plan.Edits.Select(edit => new CliMigrationEdit(edit.ProjectName, edit.ProjectPath, edit.FullPath,
                         edit.RelativePath, edit.Change, edit.Before, edit.After)).ToList(),

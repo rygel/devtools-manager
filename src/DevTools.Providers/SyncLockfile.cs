@@ -400,7 +400,7 @@ public static class SyncPlanner
                     continue;
                 }
 
-                if (indexed.State != ProjectState.Active || indexed.Stale)
+                if (!indexed.IsCurrent)
                 {
                     plan.ReportedOnly.Add($"{indexed.DisplayName}: project is not active and current in the index; reported only");
                     continue;

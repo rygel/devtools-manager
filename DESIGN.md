@@ -901,6 +901,14 @@ writes and the JSON the desktop reads back from a WSL distribution are the same 
 `DevTools.Providers/CliContract.cs`, serialized with one `CliJson` option set; round-trip tests run
 the real CLI behind `WslSnapshots` so a renamed field fails a test.
 
+Scanning is one module as well: `DevTools.Store/IndexScan.cs` takes the index lock, merges a run's
+options with the stored configuration (roots, depth, symbolic links, measurement), falls back to the
+suggested default roots, scans against the previous snapshot and saves the snapshot and the roots it
+covers. `devtools scan`, `devtools watch` and the desktop Scan button all call it. Which Projects a
+plan may change is decided by the planners, not their callers: only a current project
+(`ProjectRecord.IsCurrent`: active and seen by the latest scan) is planned, and a user's selection
+travels in the plan's options (`MigrationOptions.ProjectPaths`) so the execution rebuilds the same plan.
+
 ### 10.2 Action catalogue (v1.1)
 
 | Action | Step kind | Safety |

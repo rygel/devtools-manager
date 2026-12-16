@@ -392,8 +392,8 @@ Safety properties, all enforced in code rather than convention:
 
 | Command | Purpose |
 |---|---|
-| `devtools scan [roots…]` | build/refresh the index |
-| `devtools watch [roots…]` | foreground watcher: debounce marker changes and rescan (Ctrl+C stops) |
+| `devtools scan [roots…]` | build/refresh the index. Roots given here become the configured roots; `--depth`, `--follow-symlinks` and `--measure` apply to this run only, and otherwise the configured values (the desktop Settings) apply |
+| `devtools watch [roots…]` | foreground watcher: debounce marker changes and rescan (Ctrl+C stops). Each rescan holds the index lock only while it runs, so reviewed commands can apply in between |
 | `devtools list` | projects with toolchain status |
 | `devtools show <path\|name>` | requirement-by-requirement detail |
 | `devtools doctor [path]` | machine (or one project) health |

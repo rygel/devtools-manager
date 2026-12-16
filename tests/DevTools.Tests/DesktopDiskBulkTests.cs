@@ -87,11 +87,7 @@ public sealed class DesktopDiskBulkTests
             mode.SelectedIndex = 1;
             Avalonia.Threading.Dispatcher.UIThread.RunJobs();
             var status = FindNamed<TextBlock>(window, "CacheDiskStatus");
-            Assert.True(SpinWait.SpinUntil(() =>
-            {
-                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
-                return (status.Text ?? "").StartsWith("Informational dry-run plan token", StringComparison.Ordinal);
-            }, TimeSpan.FromSeconds(5)));
+            WaitFor(window, () => (status.Text ?? "").StartsWith("Informational dry-run plan token", StringComparison.Ordinal), TimeSpan.FromSeconds(5));
 
             var toolchainRows = FindNamed<ListBox>(window, "ToolchainDiskList").ItemsSource!.Cast<ToolchainDiskRow>().ToList();
             Assert.Equal(3, toolchainRows.Count);
@@ -226,11 +222,7 @@ public sealed class DesktopDiskBulkTests
             var token = FindNamed<TextBlock>(window, "BulkMigrationToken");
             Assert.False(apply.IsEnabled);
             review.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            Assert.True(SpinWait.SpinUntil(() =>
-            {
-                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
-                return edits.ItemsSource?.Cast<EditRow>().Any() == true;
-            }, TimeSpan.FromSeconds(5)));
+            WaitFor(window, () => edits.ItemsSource?.Cast<EditRow>().Any() == true, TimeSpan.FromSeconds(5));
             var planned = edits.ItemsSource!.Cast<EditRow>().ToList();
             Assert.Equal(2, planned.Count);
             Assert.All(planned, row =>
@@ -253,11 +245,7 @@ public sealed class DesktopDiskBulkTests
             target.Text = "24";
             Avalonia.Threading.Dispatcher.UIThread.RunJobs();
             review.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            Assert.True(SpinWait.SpinUntil(() =>
-            {
-                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
-                return edits.ItemsSource?.Cast<EditRow>().Any() == true;
-            }, TimeSpan.FromSeconds(5)));
+            WaitFor(window, () => edits.ItemsSource?.Cast<EditRow>().Any() == true, TimeSpan.FromSeconds(5));
             Assert.StartsWith("Plan token ", token.Text);
 
             var webCheck = window.GetVisualDescendants().OfType<BulkProjectCheckBox>()
@@ -273,21 +261,13 @@ public sealed class DesktopDiskBulkTests
             Assert.Equal("", token.Text);
 
             review.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            Assert.True(SpinWait.SpinUntil(() =>
-            {
-                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
-                return edits.ItemsSource?.Cast<EditRow>().Any() == true;
-            }, TimeSpan.FromSeconds(5)));
+            WaitFor(window, () => edits.ItemsSource?.Cast<EditRow>().Any() == true, TimeSpan.FromSeconds(5));
             Assert.StartsWith("Plan token ", token.Text);
             Assert.True((token.Text ?? "").Length > "Plan token ".Length);
             apply.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            Assert.True(SpinWait.SpinUntil(() =>
-            {
-                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
-                return File.ReadAllText(Path.Combine(api, ".nvmrc")) == "24\n" &&
+            WaitFor(window, () => File.ReadAllText(Path.Combine(api, ".nvmrc")) == "24\n" &&
                        File.ReadAllText(Path.Combine(web, ".nvmrc")) == "24\n" &&
-                       !apply.IsEnabled && token.Text == "";
-            }, TimeSpan.FromSeconds(5)));
+                       !apply.IsEnabled && token.Text == "", TimeSpan.FromSeconds(5));
             Assert.Equal("", token.Text);
             Assert.Equal("20\n", File.ReadAllText(Path.Combine(other, ".nvmrc")));
             Assert.True(Directory.Exists(Path.Combine(storeDirectory, "backups")));
@@ -362,11 +342,7 @@ public sealed class DesktopDiskBulkTests
             Avalonia.Threading.Dispatcher.UIThread.RunJobs();
             FindNamed<Button>(window, "BulkReviewMigration").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             var edits = FindNamed<ListBox>(window, "BulkMigrationEdits");
-            Assert.True(SpinWait.SpinUntil(() =>
-            {
-                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
-                return edits.ItemsSource?.Cast<EditRow>().Any() == true;
-            }, TimeSpan.FromSeconds(5)));
+            WaitFor(window, () => edits.ItemsSource?.Cast<EditRow>().Any() == true, TimeSpan.FromSeconds(5));
             var row = Assert.Single(edits.ItemsSource!.Cast<EditRow>());
             Assert.Contains("local", row.Plain);
             Assert.DoesNotContain("wsl-api", row.Plain);
@@ -420,11 +396,7 @@ public sealed class DesktopDiskBulkTests
             var token = FindNamed<TextBlock>(window, "BulkCleanupToken");
             Assert.False(apply.IsEnabled);
             review.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            Assert.True(SpinWait.SpinUntil(() =>
-            {
-                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
-                return targets.ItemsSource?.Cast<CleanupRow>().Any() == true && apply.IsEnabled;
-            }, TimeSpan.FromSeconds(5)));
+            WaitFor(window, () => targets.ItemsSource?.Cast<CleanupRow>().Any() == true && apply.IsEnabled, TimeSpan.FromSeconds(5));
             var rows = targets.ItemsSource!.Cast<CleanupRow>().ToList();
             Assert.Equal(2, rows.Count);
             Assert.Contains(rows, row => row.Path == firstArtifact && row.Plain.Contains("13 B", StringComparison.Ordinal));
@@ -449,21 +421,13 @@ public sealed class DesktopDiskBulkTests
             secondBox.IsChecked = true;
             Avalonia.Threading.Dispatcher.UIThread.RunJobs();
             review.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            Assert.True(SpinWait.SpinUntil(() =>
-            {
-                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
-                return targets.ItemsSource?.Cast<CleanupRow>().Any() == true && apply.IsEnabled;
-            }, TimeSpan.FromSeconds(5)));
+            WaitFor(window, () => targets.ItemsSource?.Cast<CleanupRow>().Any() == true && apply.IsEnabled, TimeSpan.FromSeconds(5));
             Assert.StartsWith("Plan token ", token.Text);
 
             // Changing the target after review must fail closed: CleanupExecution rechecks the fingerprint.
             File.WriteAllText(Path.Combine(firstArtifact, "new-file"), "changed");
             apply.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            Assert.True(SpinWait.SpinUntil(() =>
-            {
-                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
-                return !apply.IsEnabled && targets.ItemsSource?.Cast<CleanupRow>().Any() != true;
-            }, TimeSpan.FromSeconds(5)));
+            WaitFor(window, () => !apply.IsEnabled && targets.ItemsSource?.Cast<CleanupRow>().Any() != true, TimeSpan.FromSeconds(5));
             Assert.True(Directory.Exists(firstArtifact));
             Assert.True(Directory.Exists(secondArtifact));
             Assert.True(File.Exists(Path.Combine(firstArtifact, "new-file")));
@@ -487,6 +451,20 @@ public sealed class DesktopDiskBulkTests
 
     private static string NewRoot() =>
         Path.Combine(Path.GetTempPath(), "devtools-tests", Guid.NewGuid().ToString("N"));
+
+    /// <summary>
+    /// Runs UI jobs until the condition holds. On timeout the failure names the window's status
+    /// line, so a slow or failed background action says what the window reported.
+    /// </summary>
+    private static void WaitFor(Window window, Func<bool> condition, TimeSpan timeout)
+    {
+        var met = SpinWait.SpinUntil(() =>
+        {
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            return condition();
+        }, timeout);
+        Assert.True(met, $"Timed out after {timeout.TotalSeconds:0} s; status: \"{FindNamed<TextBlock>(window, "StatusText").Text}\"");
+    }
 
     private static T FindNamed<T>(Window window, string name) where T : Control =>
         window.GetVisualDescendants().OfType<T>().Single(control => control.Name == name);

@@ -9,11 +9,10 @@ public sealed record MigrationResult(bool Succeeded, IReadOnlyList<MigrationItem
 public static class MigrationExecution
 {
     /// <summary>
-    /// Apply a reviewed migration. When <paramref name="projectPaths"/> is given, only those
-    /// projects participate in planning and changing files; null keeps the CLI-wide behavior.
+    /// Apply a reviewed migration. The plan is rebuilt from the saved index with the same options,
+    /// including <see cref="MigrationOptions.ProjectPaths"/>, so a selection is planned and applied alike.
     /// </summary>
-    public static MigrationResult Apply(SqliteStore store, MigrationOptions options, bool confirmed, string? fingerprint,
-        IReadOnlyCollection<string>? projectPaths = null)
+    public static MigrationResult Apply(SqliteStore store, MigrationOptions options, bool confirmed, string? fingerprint)
     {
         var run = ActionExecutor.Apply(store, new ActionRequest
         {
@@ -23,14 +22,7 @@ public static class MigrationExecution
             Plan = snapshot =>
             {
                 if (snapshot is null) return ActionPlan.IndexUnavailable();
-                var projects = snapshot.Projects.Where(project => !project.Stale);
-                if (projectPaths is not null)
-                {
-                    var comparison = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
-                    var selected = new HashSet<string>(projectPaths, comparison);
-                    projects = projects.Where(project => selected.Contains(project.Path));
-                }
-                var plan = MigrationPlanner.Plan(projects, options);
+                var plan = MigrationPlanner.Plan(snapshot.Projects, options);
                 return new ActionPlan { Token = plan.Fingerprint, Steps = plan.Edits.Select(Edit).ToList() };
             }
         });

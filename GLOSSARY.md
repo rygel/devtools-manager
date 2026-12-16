@@ -57,3 +57,10 @@ the plan and its token, and `--apply --yes --plan TOKEN` runs that plan if it ha
 **CLI contract**: the JSON records the CLI writes and other programs read, with the serializer
 both sides use. The desktop app reads a WSL distribution through it. Code: `CliJson`, `CliApplied`,
 `CliCleanupPlan`, `CliMigrationPlan`.
+
+**Current project**: an active Project that the latest scan saw. Only current projects are planned
+for edits or cleanup; a stale one is reported until a rescan sees it again. Code:
+`ProjectRecord.IsCurrent`.
+
+**Index scan**: one scan-and-save of the index under its lock, with the run's options merged into the
+stored configuration. Code: `DevTools.Store.IndexScan`.
