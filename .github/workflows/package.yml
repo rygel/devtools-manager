@@ -26,6 +26,13 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
+      - name: Set a physical temporary directory on macOS
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/devtools-tests"
+          cd "$RUNNER_TEMP/devtools-tests"
+          printf 'TMPDIR=%s/\n' "$(pwd -P)" >> "$GITHUB_ENV"
       - run: dotnet test DevToolsManager.slnx -c Release --blame-hang-timeout 2m
       - run: dotnet publish src/DevTools.Cli -c Release -r ${{ matrix.rid }} --self-contained -o package/cli
       - run: dotnet publish src/DevTools.Desktop -c Release -r ${{ matrix.rid }} --self-contained -o package/desktop
