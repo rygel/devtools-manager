@@ -41,6 +41,7 @@ public static class Program
                 "outdated" => Commands.Outdated(args),
                 "prune" => Commands.Prune(args),
                 "pin" => Commands.Pin(args),
+                "default" => Commands.Default(args),
                 "clean-cache" => Commands.CleanCache(args),
                 "undo" => Commands.Undo(args),
                 "migrate" => Commands.Migrate(args),

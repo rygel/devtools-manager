@@ -204,10 +204,10 @@ public sealed class MachineView
             .Select(p => new ProjectView { Project = p, Resolution = engine.Resolve(p) })
             .ToList();
 
-        var conflicts = ResolutionEngine.FindConflicts(active.Where(p => !p.Stale), snapshot.Toolchains).ToList();
+        var conflicts = ResolutionEngine.FindConflicts(active.Where(p => p.IsCurrent), snapshot.Toolchains).ToList();
 
         var missing = new Dictionary<string, MissingToolchain>(StringComparer.Ordinal);
-        foreach (var view in views.Where(v => v.Project.State == ProjectState.Active && !v.Project.Stale))
+        foreach (var view in views.Where(v => v.Project.IsCurrent))
         {
             foreach (var tool in view.Resolution.Tools.Where(t => t.Status is ResolutionStatus.Missing or ResolutionStatus.UnsatisfiedRange))
             {

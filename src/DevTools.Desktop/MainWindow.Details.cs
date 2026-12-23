@@ -176,29 +176,8 @@ public sealed partial class MainWindow
     private async Task RunGlobalDefaultAsync(ToolRow row, GlobalDefaultPlan plan)
     {
         if (plan.FileName is null) return;
-        var label = ToolIcons.Title(row.Toolchain.Tool) + " " + row.Toolchain.Version;
-        if (!_store.AppendAudit(new AuditEntry
-            {
-                Action = "global-default", Target = label, Detail = plan.Display, Outcome = "started"
-            }))
-        {
-            _status.Text = "Audit log unavailable; the command was not run.";
-            return;
-        }
-
-        var result = await Task.Run(() => ProcessRunner.Shared.Run(
-            plan.FileName, plan.Arguments, TimeSpan.FromMinutes(2), ProcessRunner.NeutralWorkingDirectory));
-        var output = result.Combined.Trim();
-        var truncated = output.Length > 1024 ? output[..1024] + "..." : output;
-        var message = result.Succeeded
-            ? $"Ran {plan.Display}. Rescan to refresh the default marker."
-            : result.Error ?? (truncated.Length > 0 ? truncated : "exit code " + result.ExitCode);
-        if (!_store.AppendAudit(new AuditEntry
-            {
-                Action = "global-default", Target = label, Detail = plan.Display,
-                Outcome = result.Succeeded ? "ok" : "failed", Reversible = false
-            }))
-            message += " The final audit record could not be written.";
-        _status.Text = message;
+        var toolchain = row.Toolchain;
+        var run = await Task.Run(() => GlobalDefaultExecution.Apply(_store, toolchain.Tool, toolchain.Path, confirmed: true, plan.Token));
+        _status.Text = run.Error ?? string.Join(" ", run.Items.Select(item => item.Message));
     }
 }

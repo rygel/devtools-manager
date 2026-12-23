@@ -1,8 +1,7 @@
 using System.Globalization;
 using System.Text;
-using DevTools.Providers;
 
-namespace DevTools.Store;
+namespace DevTools.Providers;
 
 public sealed record TrashLookupResult(
     bool Found,
@@ -16,31 +15,49 @@ public sealed record TrashLookupResult(
 }
 
 /// <summary>
-/// Platform seam for locating and restoring items moved to trash. Implementations must return
-/// a manual instruction instead of guessing when the trashed location cannot be identified reliably.
+/// The platform trash: moves a path in and, where the platform records where it went, finds and
+/// restores it. <see cref="Find"/> returns a manual instruction instead of guessing when the trashed
+/// location cannot be identified reliably.
 /// </summary>
-public interface IUndoTrash
+public interface ITrash
 {
+    /// <summary>False when recoverable deletion is impossible on this machine; <see cref="Move"/> then throws.</summary>
+    bool Available { get; }
+
+    /// <summary>Moves <paramref name="path"/> to the trash. Throws <see cref="IOException"/> when it could not.</summary>
+    void Move(string path);
+
     TrashLookupResult Find(string originalPath, DateTimeOffset trashedAt);
 
     /// <summary>Moves the located trash entry back to <paramref name="originalPath"/>.</summary>
     string Restore(TrashLookupResult lookup, string originalPath);
 }
 
-public static class PlatformUndoTrash
+public static class PlatformTrash
 {
-    public static IUndoTrash Shared { get; } = Create();
+    public static ITrash Shared { get; } = Create(ProcessRunner.Shared);
 
-    private static IUndoTrash Create()
+    public static ITrash Create(IProcessRunner runner)
     {
-        if (OperatingSystem.IsWindows()) return new WindowsRecycleBinUndoTrash();
-        if (OperatingSystem.IsMacOS()) return new MacUndoTrash(PlatformPaths.Home);
-        return new LinuxManualUndoTrash();
+        if (OperatingSystem.IsWindows()) return new WindowsRecycleBin();
+        if (OperatingSystem.IsMacOS()) return new MacUserTrash(MacTrash.Shared, PlatformPaths.Home);
+        return new GioTrash(runner);
     }
 }
 
-internal sealed class LinuxManualUndoTrash : IUndoTrash
+/// <summary>Moves paths with <c>gio trash</c>. gio does not report where a path went, so restoring is manual.</summary>
+internal sealed class GioTrash(IProcessRunner runner) : ITrash
 {
+    public bool Available => PathSolver.Which("gio") is not null;
+
+    public void Move(string path)
+    {
+        var gio = PathSolver.Which("gio")
+            ?? throw new IOException("Recoverable deletion is unavailable: gio was not found.");
+        var result = runner.Run(gio, ["trash", "--", path], TimeSpan.FromMinutes(2));
+        if (!result.Succeeded) throw new IOException(result.Error ?? result.Combined.Trim());
+    }
+
     public TrashLookupResult Find(string originalPath, DateTimeOffset trashedAt) =>
         TrashLookupResult.NotFound(
             $"Restore {originalPath} manually from your desktop Trash or file manager; 'gio trash' does not expose the moved location reliably to devtools.");
@@ -53,11 +70,20 @@ internal sealed class LinuxManualUndoTrash : IUndoTrash
 /// Restores entries which this app moved into <c>~/.Trash</c> under the original name or the
 /// unique numbered variant MacTrash chose. More than one matching candidate is treated as ambiguous.
 /// </summary>
-internal sealed class MacUndoTrash : IUndoTrash
+internal sealed class MacUserTrash : ITrash
 {
+    private readonly MacTrash _mover;
     private readonly string? _home;
 
-    public MacUndoTrash(string? home) => _home = home;
+    public bool Available => _mover.ResolveDirectory() is not null;
+
+    public void Move(string path) => _mover.Move(path);
+
+    public MacUserTrash(MacTrash mover, string? home)
+    {
+        _mover = mover;
+        _home = home;
+    }
 
     public TrashLookupResult Find(string originalPath, DateTimeOffset trashedAt)
     {
@@ -126,14 +152,28 @@ internal sealed class MacUndoTrash : IUndoTrash
 /// Locates the matching pair of <c>$I</c> metadata and <c>$R</c> payload files in the Windows
 /// Recycle Bin by original path and deletion time, then moves the payload back.
 /// </summary>
-internal sealed class WindowsRecycleBinUndoTrash : IUndoTrash
+internal sealed class WindowsRecycleBin : ITrash
 {
     private readonly Func<IEnumerable<string>> _roots;
     private static readonly TimeSpan MatchWindow = TimeSpan.FromMinutes(10);
 
-    public WindowsRecycleBinUndoTrash() : this(DefaultRoots) { }
+    public WindowsRecycleBin() : this(DefaultRoots) { }
 
-    internal WindowsRecycleBinUndoTrash(Func<IEnumerable<string>> roots) => _roots = roots;
+    internal WindowsRecycleBin(Func<IEnumerable<string>> roots) => _roots = roots;
+
+    public bool Available => true;
+
+    public void Move(string path)
+    {
+        if (Directory.Exists(path))
+            Microsoft.VisualBasic.FileIO.FileSystem.DeleteDirectory(path,
+                Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs,
+                Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
+        else
+            Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(path,
+                Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs,
+                Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
+    }
 
     public TrashLookupResult Find(string originalPath, DateTimeOffset trashedAt)
     {
@@ -209,7 +249,7 @@ internal sealed class WindowsRecycleBinUndoTrash : IUndoTrash
         if (File.Exists(originalPath) || Directory.Exists(originalPath))
             throw new IOException("The target path already exists; nothing was restored.");
 
-        if (UndoPlanner.HasUnsafePathAllowMissing(originalPath))
+        if (PathSafety.HasLinkAllowMissing(originalPath))
             throw new IOException("The target path contains a symbolic link or is unavailable.");
 
         var parent = Path.GetDirectoryName(Path.GetFullPath(originalPath));

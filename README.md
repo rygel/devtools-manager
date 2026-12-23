@@ -392,8 +392,8 @@ Safety properties, all enforced in code rather than convention:
 
 | Command | Purpose |
 |---|---|
-| `devtools scan [roots…]` | build/refresh the index |
-| `devtools watch [roots…]` | foreground watcher: debounce marker changes and rescan (Ctrl+C stops) |
+| `devtools scan [roots…]` | build/refresh the index. Roots given here become the configured roots; `--depth`, `--follow-symlinks` and `--measure` apply to this run only, and otherwise the configured values (the desktop Settings) apply |
+| `devtools watch [roots…]` | foreground watcher: debounce marker changes and rescan (Ctrl+C stops). Each rescan holds the index lock only while it runs, so reviewed commands can apply in between |
 | `devtools list` | projects with toolchain status |
 | `devtools show <path\|name>` | requirement-by-requirement detail |
 | `devtools doctor [path]` | machine (or one project) health |
@@ -416,6 +416,7 @@ Safety properties, all enforced in code rather than convention:
 | `devtools prune` | plan artifact cleanup (dry run); `--toolchains` plans unused toolchain removal through owning managers (global defaults and referenced versions are kept by interlock) |
 | `devtools clean-cache` | plan opt-in package-cache cleanup for npm, pnpm, Yarn, Go, Maven, Gradle, NuGet, pip and uv (dry run; measured sizes; never part of prune) |
 | `devtools pin --tool <tool> --version <v> [PATH]` | create or update one project's native pin file (dry run; `--apply --yes --plan TOKEN` writes it) |
+| `devtools default --tool <tool> --version <v> [--path P]` | make one installed toolchain its manager's global default with the manager's documented command (dry run; `--apply --yes --plan TOKEN` runs it; managers without one show the manual route) |
 | `devtools migrate <tool> --to <v>` | rewrite version pins across every project |
 | `devtools disk` | disk usage by project |
 | `devtools export` | emit `mise` / `sdkmanrc` / `lock` |
@@ -446,6 +447,19 @@ Flags:
 
 Exit codes: `0` fine · `1` problems found · `2` error. `doctor` and `show` returning `1` makes
 them usable in a pre-commit hook.
+
+The commands that change the machine (`install`, `update`, `prune`, `clean-cache`, `undo`, `sync`,
+`pin`, `migrate`, `default`) share one review gate. Without `--apply` they print the plan, its token
+and the exact command that applies it, and change nothing. With `--apply` they need `--yes` and the
+`--plan TOKEN` of the current plan. With `--json`, stdout holds only JSON: the plan on a dry run, and
+on apply one result shape for every command:
+
+```json
+{ "refused": false, "succeeded": true, "error": null, "backupDirectory": "...", "items": [ ... ] }
+```
+
+`refused` is true when nothing ran (no `--yes`, a changed plan, bad arguments, no index). Null
+fields are left out. Exit codes for these commands: `0` succeeded · `1` a step failed · `2` refused.
 
 ---
 
@@ -520,7 +534,7 @@ Being explicit, because "it didn't do X" should be a documented answer rather th
 - **Incomplete scans retain stale records.** Projects under unavailable roots or unreadable directories remain in the index and are marked stale until a successful rescan. Stale projects are excluded from install and prune plans.
 - **Manually unpacked installations:** scanned roots are checked for conventionally named `jdk-*`, `node-v*`, `apache-maven-*`, and `gradle-*` directories and for Java, Maven, Gradle, or Node executables in other `bin` directories. Arbitrarily named candidates have an unknown version. These entries remain unverified and cannot satisfy requirements until an explicit `verify-toolchain PATH --yes` probe. Windows batch launcher paths containing shell metacharacters are refused.
 - **No MFT/USN fast path.** The portable walk is the only mode (9 s for 141k directories, warm).
-- **Provider plugins are declarative TOML manifests only.** Built-in providers stay compiled in; optional `plugins/*.toml` manifests can add version-directory or argv-probe discovery and install argv templates, while `pin` and `activate` remain validated manual hints. Manifest code execution (WASM/scripts), shell command strings and network catalog lookup are not supported. See [docs/PROVIDERS.md](docs/PROVIDERS.md).
+- **Provider plugins are declarative TOML manifests only.** Built-in providers stay compiled in; optional `plugins/*.toml` manifests can add version-directory or argv-probe discovery and install, update, uninstall and set-default argv templates, while `pin` and `activate` remain validated manual hints. Manifest code execution (WASM/scripts), shell command strings and network catalog lookup are not supported. See [docs/PROVIDERS.md](docs/PROVIDERS.md).
 - **No general dependency scanning.** Libraries are intentionally out of scope — this is not an SCA tool. The one exception is a short, curated list of application frameworks (see ECOSYSTEMS.md, "Frameworks"), read from the dependency sections of manifests.
 - **Frameworks are never installed or managed.** A framework is a declared dependency of a project, reported with the version the manifest states; it has no installed/missing status and does not affect exit codes. Toolchains (runtimes, compilers, package managers, build tools) are the things that are installed, resolved against requirements and managed.
 - **`deno.json` is detected and versioned through `.dvmrc`**, but Deno is not installed for you

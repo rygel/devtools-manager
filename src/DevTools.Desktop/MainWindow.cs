@@ -107,6 +107,7 @@ public sealed partial class MainWindow : Window, IDisposable
     public MainWindow(string? storeDirectory = null, CacheCleanupContext? cacheContext = null)
     {
         _store = new SqliteStore(storeDirectory ?? PlatformPaths.ApplicationData);
+        _status.Name = "StatusText";
         _cacheContext = cacheContext;
         _eol = new EndOfLifeService(_store.Root);
         _checkEol = ReadCheckEol();
@@ -441,25 +442,17 @@ public sealed partial class MainWindow : Window, IDisposable
             await OpenSettingsAsync();
             return;
         }
-        using var scanLock = _store.TryAcquireScanLock();
-        if (scanLock is null) { _status.Text = "Another scan is already using this index."; return; }
         _scan.IsEnabled = false;
         _settings.IsEnabled = false;
         _busy.IsVisible = true;
         _status.Text = "Scanning…";
         try
         {
-            var config = _store.LoadConfig();
-            var snapshot = await new ScanService().ScanAsync(new ScanRequest
+            var result = await new IndexScan(_store).RunAsync(new IndexScanOptions
             {
-                Roots = roots, MaxDepth = config.MaxDepth, Excludes = config.Excludes,
-                FollowSymlinks = config.FollowSymlinks, MeasureSizes = _measure.IsChecked == true,
-                MeasureToolchains = _measure.IsChecked == true, CancellationToken = _shutdown.Token
-            }, _store.Load());
-            _store.Save(snapshot);
-            config.Roots = roots;
-            config.Initialised = true;
-            _store.SaveConfig(config);
+                Roots = roots, Measure = _measure.IsChecked == true, CancellationToken = _shutdown.Token
+            });
+            if (result.Error is not null) { _status.Text = result.Error; return; }
             LoadSnapshot();
         }
         catch (Exception ex) { _status.Text = "Scan failed: " + ex.Message; }

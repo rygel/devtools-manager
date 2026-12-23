@@ -38,7 +38,8 @@ public sealed class ToolchainPruneStep
     /// <summary>Active projects that referenced this installation, only present when forced.</summary>
     public List<string> AffectedProjects { get; init; } = [];
 
-    public string? ReinstallCommand { get; init; }
+    /// <summary>How to get this installation back: the manager's reinstall command, or a manual instruction.</summary>
+    public ManagerCommand Reinstall { get; init; } = new();
 
     public string Rollback { get; init; } = "";
 
@@ -109,8 +110,10 @@ public static class ToolchainPrunePlanner
     private static StringComparison PathComparison =>
         OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
-    public static ToolchainPrunePlan Build(MachineView view, IEnumerable<string>? forceProjects = null)
+    /// <param name="plugins">Plugin manifests whose uninstall and install templates apply to the toolchains they manage; defaults to the user's plugins.</param>
+    public static ToolchainPrunePlan Build(MachineView view, IEnumerable<string>? forceProjects = null, PluginCatalog? plugins = null)
     {
+        plugins ??= PluginCatalog.LoadDefault();
         var forcedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var forcedPaths = new HashSet<string>(
             PathComparison == StringComparison.OrdinalIgnoreCase ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
@@ -164,7 +167,7 @@ public static class ToolchainPrunePlanner
                 continue;
             }
 
-            var step = StepFor(toolchain);
+            var step = StepFor(toolchain, plugins);
             steps.Add(new ToolchainPruneStep
             {
                 Kind = step.Kind,
@@ -182,7 +185,7 @@ public static class ToolchainPrunePlanner
                     .Distinct(StringComparer.Ordinal)
                     .OrderBy(name => name, StringComparer.Ordinal)
                     .ToList(),
-                ReinstallCommand = step.ReinstallCommand,
+                Reinstall = step.Reinstall,
                 Rollback = step.Rollback
             });
         }
@@ -214,8 +217,7 @@ public static class ToolchainPrunePlanner
 
     public static string Fingerprint(IEnumerable<ToolchainPruneStep> steps)
     {
-        using var buffer = new MemoryStream();
-        using (var writer = new BinaryWriter(buffer, Encoding.UTF8, leaveOpen: true))
+        return PlanToken.Compute(writer =>
         {
             foreach (var step in steps
                          .OrderBy(s => s.Tool, StringComparer.Ordinal)
@@ -237,121 +239,42 @@ public static class ToolchainPrunePlanner
                 foreach (var argument in step.Arguments) writer.Write(argument);
                 writer.Write(step.AffectedProjects.Count);
                 foreach (var project in step.AffectedProjects.Order(StringComparer.Ordinal)) writer.Write(project);
-                writer.Write(step.ReinstallCommand ?? "");
+                writer.Write(step.Reinstall.Display);
                 writer.Write(step.Rollback);
             }
-        }
-
-        return Convert.ToHexString(SHA256.HashData(buffer.ToArray()))[..16];
+        });
     }
 
-    private static ToolchainPruneStep StepFor(Toolchain toolchain)
+    private static ToolchainPruneStep StepFor(Toolchain toolchain, PluginCatalog plugins)
     {
-        var manager = (toolchain.Manager ?? "").Trim().ToLowerInvariant();
-        var reinstall = ReinstallCommand(toolchain);
-        var rollback = RollbackNote(toolchain, reinstall);
-
-        ToolchainPruneStep Step(bool manual, string? fileName, List<string> arguments, string? hint)
+        var uninstall = VersionManagers.Uninstall(toolchain, plugins);
+        var reinstall = VersionManagers.Reinstall(toolchain, plugins);
+        return new ToolchainPruneStep
         {
-            var tool = ToolKinds.Display(toolchain.Tool);
-            return new ToolchainPruneStep
-            {
-                Kind = toolchain.Tool,
-                Tool = tool,
-                Version = toolchain.Version,
-                Manager = toolchain.Manager ?? "",
-                Path = toolchain.Path,
-                DiskBytes = toolchain.DiskBytes,
-                Description = $"uninstall {tool} {toolchain.Version}" +
-                              (string.IsNullOrWhiteSpace(toolchain.Manager) ? "" : $" via {toolchain.Manager}"),
-                FileName = fileName,
-                Arguments = arguments,
-                Manual = manual,
-                Hint = hint,
-                ReinstallCommand = reinstall,
-                Rollback = rollback
-            };
-        }
-
-        return manager switch
-        {
-            "fnm" when toolchain.Tool == ToolKind.Node =>
-                Step(false, "fnm", ["uninstall", toolchain.Version], null),
-            "mise" =>
-                Step(false, "mise", ["uninstall", $"{MiseName(toolchain.Tool)}@{toolchain.Version}"], null),
-            "asdf" =>
-                Step(false, "asdf", ["uninstall", AsdfName(toolchain.Tool), toolchain.Version], null),
-            "rustup" when toolchain.Tool == ToolKind.Rustc =>
-                Step(false, "rustup", ["toolchain", "uninstall", RustupToolchainName(toolchain)], null),
-            "pyenv" when toolchain.Tool == ToolKind.Python =>
-                Step(false, "pyenv", ["uninstall", "-f", toolchain.Version], null),
-            "rbenv" when toolchain.Tool == ToolKind.Ruby =>
-                Step(false, "rbenv", ["uninstall", "--force", toolchain.Version], null),
-            "dvm" when toolchain.Tool == ToolKind.Deno =>
-                Step(false, "dvm", ["uninstall", toolchain.Version], null),
-            "tfenv" when toolchain.Tool == ToolKind.Terraform =>
-                Step(false, "tfenv", ["uninstall", toolchain.Version], null),
-            "juliaup" when toolchain.Tool == ToolKind.Julia =>
-                Step(false, "juliaup", ["remove", toolchain.Version], null),
-            _ => Step(true, null, [], ManualHint(toolchain, manager))
+            Kind = toolchain.Tool,
+            Tool = ToolKinds.Display(toolchain.Tool),
+            Version = toolchain.Version,
+            Manager = toolchain.Manager ?? "",
+            Path = toolchain.Path,
+            DiskBytes = toolchain.DiskBytes,
+            Description = uninstall.Description,
+            FileName = uninstall.Runnable ? uninstall.FileName : null,
+            Arguments = uninstall.Runnable ? uninstall.Arguments.ToList() : [],
+            Manual = !uninstall.Runnable,
+            Hint = uninstall.Runnable ? null : uninstall.Instruction ?? uninstall.Display,
+            Reinstall = reinstall,
+            Rollback = RollbackNote(toolchain, reinstall)
         };
     }
 
-    private static string ManualHint(Toolchain toolchain, string manager)
-    {
-        var version = toolchain.Version;
-        switch (manager)
-        {
-            case "volta" when toolchain.Tool == ToolKind.Node:
-                return "volta uninstall node   (manual: Volta documents uninstall by tool name only, not one version; review what it affects)";
-            case "nvm" when toolchain.Tool == ToolKind.Node:
-                return $"nvm uninstall {version}   (manual: nvm is a shell function; run it in a shell where nvm is loaded)";
-            case "nvm-windows" when toolchain.Tool == ToolKind.Node:
-                return $"nvm uninstall {version}   (manual: run nvm for Windows from a shell where nvm is available)";
-            case "sdkman":
-                return $"sdk uninstall {SdkmanCandidate(toolchain.Tool)} {SdkmanVersion(toolchain)}   (manual: sdk is a shell function; source ~/.sdkman/bin/sdkman-init.sh first)";
-            case "uv" when toolchain.Tool == ToolKind.Python:
-                return $"uv python uninstall {version}   (manual)";
-            default:
-                var label = string.IsNullOrWhiteSpace(manager) ? "unknown" : manager;
-                return $"No documented per-version uninstall command for manager '{label}'; remove it with the installer or package manager that installed it.";
-        }
-    }
-
-    private static string? ReinstallCommand(Toolchain toolchain)
-    {
-        var manager = (toolchain.Manager ?? "").Trim().ToLowerInvariant();
-        var version = toolchain.Version;
-        return manager switch
-        {
-            "fnm" when toolchain.Tool == ToolKind.Node => $"fnm install {version}",
-            "volta" when toolchain.Tool == ToolKind.Node => $"volta fetch node@{version}",
-            "mise" => $"mise install {MiseName(toolchain.Tool)}@{version}",
-            "asdf" => $"asdf install {AsdfName(toolchain.Tool)} {version}",
-            "rustup" when toolchain.Tool == ToolKind.Rustc => $"rustup toolchain install {RustupToolchainName(toolchain)}",
-            "pyenv" when toolchain.Tool == ToolKind.Python => $"pyenv install -s {version}",
-            "rbenv" when toolchain.Tool == ToolKind.Ruby => $"rbenv install -s {version}",
-            "dvm" when toolchain.Tool == ToolKind.Deno => $"dvm install {version}",
-            "tfenv" when toolchain.Tool == ToolKind.Terraform => $"tfenv install {version}",
-            "juliaup" when toolchain.Tool == ToolKind.Julia => $"juliaup add {version}",
-            "nvm" or "nvm-windows" when toolchain.Tool == ToolKind.Node => $"nvm install {version}",
-            "sdkman" => $"sdk install {SdkmanCandidate(toolchain.Tool)} {SdkmanVersion(toolchain)}",
-            "uv" when toolchain.Tool == ToolKind.Python => $"uv python install {version}",
-            "corepack" when toolchain.Tool is ToolKind.Pnpm or ToolKind.Yarn =>
-                $"corepack prepare {ToolKinds.Display(toolchain.Tool)}@{version}",
-            "zvm" when toolchain.Tool == ToolKind.Zig => $"zvm i {version}",
-            _ => null
-        };
-    }
-
-    private static string RollbackNote(Toolchain toolchain, string? reinstall)
+    private static string RollbackNote(Toolchain toolchain, ManagerCommand reinstall)
     {
         var removed = $"Removed {ToolKinds.Display(toolchain.Tool)} {toolchain.Version} " +
                       $"(manager {(string.IsNullOrWhiteSpace(toolchain.Manager) ? "unknown" : toolchain.Manager)}) " +
                       $"from {toolchain.Path}";
-        return reinstall is null
+        return reinstall.CommandLine is null
             ? removed + ". No documented reinstall command for this manager; reinstall it with the tool that installed it."
-            : $"{removed}. Reinstall with: {reinstall}";
+            : $"{removed}. Reinstall with: {reinstall.CommandLine}";
     }
 
     private static List<ProjectRecord> ReferencingProjects(MachineView view, Toolchain toolchain)
@@ -387,36 +310,5 @@ public static class ToolchainPrunePlanner
         {
             return path.Trim().TrimEnd('/', '\\');
         }
-    }
-
-    private static string MiseName(ToolKind tool) => tool switch
-    {
-        ToolKind.Jdk => "java",
-        _ => ToolKinds.Display(tool)
-    };
-
-    private static string AsdfName(ToolKind tool) => tool switch
-    {
-        ToolKind.Node => "nodejs",
-        _ => ToolKinds.Display(tool)
-    };
-
-    private static string SdkmanCandidate(ToolKind tool) => tool switch
-    {
-        ToolKind.Jdk => "java",
-        ToolKind.Maven => "maven",
-        ToolKind.Gradle => "gradle",
-        ToolKind.Kotlin => "kotlin",
-        _ => ToolKinds.Display(tool)
-    };
-
-    private static string SdkmanVersion(Toolchain toolchain) =>
-        string.IsNullOrWhiteSpace(toolchain.RawVersion) ? toolchain.Version : toolchain.RawVersion!;
-
-    private static string RustupToolchainName(Toolchain toolchain)
-    {
-        var name = Path.GetFileName(Path.TrimEndingDirectorySeparator(toolchain.Path));
-        if (!string.IsNullOrWhiteSpace(name)) return name;
-        return !string.IsNullOrWhiteSpace(toolchain.RawVersion) ? toolchain.RawVersion! : toolchain.Version;
     }
 }

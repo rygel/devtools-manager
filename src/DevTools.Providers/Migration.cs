@@ -24,6 +24,9 @@ public sealed class MigrationOptions
     /// a pin, and silently narrowing it would break their published package.
     /// </summary>
     public bool IncludeRanges { get; init; }
+
+    /// <summary>Only these projects, by path, when the user selected some. Null plans every current project.</summary>
+    public IReadOnlyCollection<string>? ProjectPaths { get; init; }
 }
 
 public sealed class FileEdit
@@ -61,8 +64,7 @@ public sealed class MigrationPlan
     {
         get
         {
-            using var buffer = new MemoryStream();
-            using (var writer = new BinaryWriter(buffer, Encoding.UTF8, leaveOpen: true))
+            return PlanToken.Compute(writer =>
             {
                 writer.Write((int)Tool);
                 writer.Write(Target);
@@ -73,8 +75,7 @@ public sealed class MigrationPlan
                     writer.Write(edit.After);
                 }
                 foreach (var skipped in Skipped.Order(StringComparer.Ordinal)) writer.Write(skipped);
-            }
-            return Convert.ToHexString(SHA256.HashData(buffer.ToArray()))[..16];
+            });
         }
     }
 }
@@ -131,7 +132,9 @@ public static class MigrationPlanner
         var plan = new MigrationPlan { Tool = options.Tool, Target = options.Target };
         var plannedCharacters = 0L;
 
-        foreach (var project in projects.Where(p => p.State == ProjectState.Active))
+        var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        var selected = options.ProjectPaths is null ? null : new HashSet<string>(options.ProjectPaths, comparer);
+        foreach (var project in projects.Where(p => p.IsCurrent && (selected is null || selected.Contains(p.Path))))
         {
             if (options.From is not null && !MatchesFrom(project, options)) continue;
 
@@ -140,7 +143,7 @@ public static class MigrationPlanner
                 var full = Path.Combine(project.Path, relative);
                 if (!File.Exists(full)) continue;
 
-                if (ArtifactCleanup.HasUnsafePath(full))
+                if (PathSafety.HasLink(full))
                 {
                     plan.Skipped.Add($"{project.DisplayName}: {relative} — symbolic link or unavailable path");
                     continue;
@@ -744,7 +747,8 @@ public static class MigrationFile
 /// </summary>
 public static class MigrationExecutor
 {
-    public static (bool Ok, string Message) Apply(FileEdit edit, string backupRoot, string planId)
+    /// <returns>Whether the edit was written, why not, and the byte-exact backup of the replaced file (null when the edit created the file).</returns>
+    public static (bool Ok, string Message, string? BackupPath) Apply(FileEdit edit, string backupRoot, string planId)
     {
         try
         {
@@ -757,30 +761,34 @@ public static class MigrationExecutor
                 : StringComparison.Ordinal;
 
             if (!full.StartsWith(root + Path.DirectorySeparatorChar, comparison))
-                return (false, "path escapes the project root");
+                return (false, "path escapes the project root", null);
 
-            if (edit.CreatesFile) return Create(edit, full);
+            if (edit.CreatesFile)
+            {
+                var (created, message) = Create(edit, full);
+                return (created, message, null);
+            }
 
-            if (ArtifactCleanup.HasUnsafePath(full)) return (false, "path contains a symbolic link or is unavailable");
+            if (PathSafety.HasLink(full)) return (false, "path contains a symbolic link or is unavailable", null);
 
             var current = MigrationFile.Read(full, out var hadBom);
-            if (current is null) return (false, "file unreadable");
-            if (current != edit.Before) return (false, "file changed since the plan was built");
+            if (current is null) return (false, "file unreadable", null);
+            if (current != edit.Before) return (false, "file changed since the plan was built", null);
 
             var backupDirectory = Path.Combine(backupRoot, planId);
             Directory.CreateDirectory(backupDirectory);
             var backupPath = Path.Combine(backupDirectory, BackupName(edit));
             File.Copy(full, backupPath, overwrite: false);
             var backup = MigrationFile.Read(backupPath, out var backupBom);
-            if (backup != edit.Before || backupBom != hadBom || ArtifactCleanup.HasUnsafePath(full) || MigrationFile.Read(full, out _) != edit.Before)
-                return (false, "file changed while the backup was created");
+            if (backup != edit.Before || backupBom != hadBom || PathSafety.HasLink(full) || MigrationFile.Read(full, out _) != edit.Before)
+                return (false, "file changed while the backup was created", backupPath);
 
             File.WriteAllText(full, edit.After, new UTF8Encoding(hadBom));
-            return (true, "ok");
+            return (true, "ok", backupPath);
         }
         catch (Exception ex)
         {
-            return (false, ex.GetType().Name + ": " + ex.Message);
+            return (false, ex.GetType().Name + ": " + ex.Message, null);
         }
     }
 
@@ -795,7 +803,7 @@ public static class MigrationExecutor
         var directory = Path.GetDirectoryName(full);
         if (directory is null || !Directory.Exists(directory))
             return (false, "target directory is unavailable");
-        if (ArtifactCleanup.HasUnsafePath(directory))
+        if (PathSafety.HasLink(directory))
             return (false, "path contains a symbolic link or is unavailable");
         if (File.Exists(full) || Directory.Exists(full))
             return (false, "file appeared since the plan was built");
@@ -811,7 +819,7 @@ public static class MigrationExecutor
             return (false, "file appeared since the plan was built");
         }
 
-        if (ArtifactCleanup.HasUnsafePath(full))
+        if (PathSafety.HasLink(full))
             return (false, "path contains a symbolic link or is unavailable");
         return (true, "created");
     }

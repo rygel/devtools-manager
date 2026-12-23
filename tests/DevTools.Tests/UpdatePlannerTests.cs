@@ -152,7 +152,7 @@ public sealed class UpdatePlannerTests
     [Fact]
     public void ACommandThatIsNotInstalledIsPassedThroughSoTheFailureNamesIt()
     {
-        var (file, arguments) = InstallExecutor.Resolve("definitely-not-a-real-command-xyz", ["a", "b"]);
+        var (file, arguments) = ShimResolvingRunner.Resolve("definitely-not-a-real-command-xyz", ["a", "b"]);
         Assert.Equal("definitely-not-a-real-command-xyz", file);
         Assert.Equal(["a", "b"], arguments);
     }

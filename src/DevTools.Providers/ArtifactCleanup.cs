@@ -153,37 +153,15 @@ public static class ArtifactCleanup
 
     public static bool IsKnownName(string name) => Names.Contains(name, OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
 
-    public static string Fingerprint(IEnumerable<ArtifactTarget> targets)
+    public static string Fingerprint(IEnumerable<ArtifactTarget> targets) => PlanToken.Compute(writer =>
     {
-        using var buffer = new MemoryStream();
-        using (var writer = new BinaryWriter(buffer, Encoding.UTF8, leaveOpen: true))
-            foreach (var target in targets.OrderBy(t => t.Directory, StringComparer.Ordinal))
-            {
-                writer.Write(target.Directory);
-                writer.Write(target.CreatedUtc.Ticks);
-                writer.Write(target.ModifiedUtc.Ticks);
-            }
-        return Convert.ToHexString(SHA256.HashData(buffer.ToArray()))[..16];
-    }
-
-    public static bool HasUnsafePath(string path)
-    {
-        try
+        foreach (var target in targets.OrderBy(t => t.Directory, StringComparer.Ordinal))
         {
-            var current = Path.GetFullPath(path);
-            while (true)
-            {
-                if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0) return true;
-                var parent = Path.GetDirectoryName(current);
-                if (parent is null || parent == current) return false;
-                current = parent;
-            }
+            writer.Write(target.Directory);
+            writer.Write(target.CreatedUtc.Ticks);
+            writer.Write(target.ModifiedUtc.Ticks);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
-        {
-            return true;
-        }
-    }
+    });
 
     public static bool HasChanged(ArtifactTarget target)
     {
@@ -197,7 +175,7 @@ public static class ArtifactCleanup
         var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         var selectedPath = projectPath is null ? null : Path.TrimEndingDirectorySeparator(Path.GetFullPath(projectPath));
         var results = new List<ArtifactTarget>();
-        foreach (var project in projects.Where(p => p.State == ProjectState.Active && !p.Stale))
+        foreach (var project in projects.Where(p => p.IsCurrent))
         {
             cancellationToken.ThrowIfCancellationRequested();
             var path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(project.Path));

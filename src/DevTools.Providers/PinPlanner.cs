@@ -47,6 +47,93 @@ public static class PinPlanner
         ToolKind.Node or ToolKind.Deno or ToolKind.Python or ToolKind.Jdk or
         ToolKind.Ruby or ToolKind.DotNetSdk or ToolKind.Rustc;
 
+    /// <summary>
+    /// The indexed project a pin applies to: the one at <paramref name="requestedPath"/>, or, with no path,
+    /// the one at or enclosing the current directory. Stale and ignored projects are refused.
+    /// </summary>
+    public static ProjectRecord? FindProject(IndexSnapshot snapshot, string? requestedPath, out string error)
+    {
+        error = "";
+        string targetPath;
+        try
+        {
+            targetPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(
+                requestedPath is null ? Environment.CurrentDirectory : PlatformPaths.Expand(requestedPath)));
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            error = "The path is invalid.";
+            return null;
+        }
+
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        ProjectRecord? project = null;
+
+        foreach (var candidate in snapshot.Projects)
+        {
+            if (string.IsNullOrWhiteSpace(candidate.Path)) continue;
+
+            string candidatePath;
+            try { candidatePath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(candidate.Path)); }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { continue; }
+
+            var candidateReal = candidatePath;
+            if (!string.IsNullOrWhiteSpace(candidate.RealPath))
+            {
+                try { candidateReal = Path.TrimEndingDirectorySeparator(Path.GetFullPath(candidate.RealPath)); }
+                catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { /* fall back to indexed path */ }
+            }
+
+            if (!string.Equals(targetPath, candidatePath, comparison) && !string.Equals(targetPath, candidateReal, comparison)) continue;
+            project = candidate;
+            break;
+        }
+
+        if (project is null && requestedPath is null) project = FindEnclosingProject(snapshot, targetPath, comparison);
+
+        if (project is null)
+        {
+            error = $"No indexed project at {targetPath}. Run `devtools scan` or check the path.";
+            return null;
+        }
+
+        if (project.Stale)
+        {
+            error = $"The indexed project at {project.Path} is stale; rescan before pinning.";
+            return null;
+        }
+
+        if (project.State != ProjectState.Active)
+        {
+            error = $"The project at {project.Path} is ignored; unignore it before pinning.";
+            return null;
+        }
+
+        return project;
+    }
+
+    private static ProjectRecord? FindEnclosingProject(IndexSnapshot snapshot, string targetPath, StringComparison comparison)
+    {
+        ProjectRecord? best = null;
+        var bestLength = -1;
+
+        foreach (var candidate in snapshot.Projects)
+        {
+            if (string.IsNullOrWhiteSpace(candidate.Path)) continue;
+
+            string path;
+            try { path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(candidate.Path)); }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { continue; }
+
+            var prefix = path.EndsWith(Path.DirectorySeparatorChar) ? path : path + Path.DirectorySeparatorChar;
+            if (!targetPath.StartsWith(prefix, comparison) || path.Length <= bestLength) continue;
+            best = candidate;
+            bestLength = path.Length;
+        }
+
+        return best;
+    }
+
     public static PinPlan Plan(ProjectRecord project, ToolKind tool, string target)
     {
         var value = (target ?? "").Trim();
@@ -138,7 +225,7 @@ public static class PinPlanner
 
         if (File.Exists(full))
         {
-            if (ArtifactCleanup.HasUnsafePath(full))
+            if (PathSafety.HasLink(full))
                 return Refuse(project, tool, value, $"{relative} is a symbolic link or unavailable", root, relative);
 
             var text = MigrationFile.Read(full, out _);
@@ -195,7 +282,7 @@ public static class PinPlanner
             };
         }
 
-        if (ArtifactCleanup.HasUnsafePath(root))
+        if (PathSafety.HasLink(root))
             return Refuse(project, tool, value, "the project path contains a symbolic link or is unavailable", root, relative);
 
         if (content.Length == 0) content = CreateContent(tool, value);
@@ -315,8 +402,7 @@ public static class PinPlanner
 
     private static string Fingerprint(ToolKind tool, string target, string projectPath, string relative, FileEdit? edit)
     {
-        using var buffer = new MemoryStream();
-        using (var writer = new BinaryWriter(buffer, Encoding.UTF8, leaveOpen: true))
+        return PlanToken.Compute(writer =>
         {
             writer.Write((int)tool);
             writer.Write(target);
@@ -325,9 +411,7 @@ public static class PinPlanner
             writer.Write(edit?.CreatesFile ?? false);
             writer.Write(edit?.Before ?? "");
             writer.Write(edit?.After ?? "");
-        }
-
-        return Convert.ToHexString(SHA256.HashData(buffer.ToArray()))[..16];
+        });
     }
 
     private static PinPlan Refuse(ProjectRecord project, ToolKind tool, string target, string reason,

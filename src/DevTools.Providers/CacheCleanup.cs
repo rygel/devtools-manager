@@ -67,12 +67,6 @@ public sealed class PhysicalCacheFileSystem : ICacheFileSystem
     }
 }
 
-/// <summary>Platform trash seam used by cache cleanup execution.</summary>
-public interface ICacheTrash
-{
-    void Move(string path);
-}
-
 public enum CacheCleanupAction
 {
     Command,
@@ -122,9 +116,6 @@ public sealed record CacheCleanupResult(
     IReadOnlyList<CacheCleanupStepResult> Items,
     string? Error = null);
 
-/// <summary>Writes one append-only audit record; returns false when the log is unavailable.</summary>
-public delegate bool CacheAuditWriter(string action, string target, string detail, string outcome, bool reversible);
-
 /// <summary>Inputs to cache planning and execution. Tests override the root paths, filesystem and trash availability.</summary>
 public sealed class CacheCleanupContext
 {
@@ -146,9 +137,6 @@ public sealed class CacheCleanupContext
     public ICacheFileSystem FileSystem { get; init; } = PhysicalCacheFileSystem.Shared;
 
     public bool TrashAvailable { get; init; } = DefaultTrashAvailable();
-
-    public Func<string, IReadOnlyList<string>, (string File, IReadOnlyList<string> Arguments)> ResolveCommand { get; init; } =
-        InstallExecutor.Resolve;
 
     private static bool DefaultTrashAvailable()
     {
@@ -192,8 +180,7 @@ public static class CacheCleanup
 
     public static string Fingerprint(IEnumerable<CachePlanEntry> entries)
     {
-        using var buffer = new MemoryStream();
-        using (var writer = new BinaryWriter(buffer, Encoding.UTF8, leaveOpen: true))
+        return PlanToken.Compute(writer =>
         {
             foreach (var entry in entries
                          .OrderBy(e => e.Tool, StringComparer.Ordinal)
@@ -215,8 +202,7 @@ public static class CacheCleanup
                 writer.Write(entry.SafetyError ?? "");
                 writer.Write(entry.ModifiedUtc.Ticks);
             }
-        }
-        return Convert.ToHexString(SHA256.HashData(buffer.ToArray()))[..16];
+        });
     }
 
     /// <summary>True only for an exact cache location in the known catalogue for this context.</summary>
@@ -239,179 +225,6 @@ public static class CacheCleanup
     }
 
     /// <summary>Rechecks that a path and every existing ancestor is free of symlink/reparse points.</summary>
-    public static bool HasUnsafePath(string path, ICacheFileSystem? fileSystem = null)
-    {
-        fileSystem ??= PhysicalCacheFileSystem.Shared;
-        try
-        {
-            var current = TrimFull(path);
-            while (true)
-            {
-                var attributes = fileSystem.GetAttributes(current);
-                if (attributes is { } value && (value & FileAttributes.ReparsePoint) != 0) return true;
-                var parent = Path.GetDirectoryName(current);
-                if (parent is null || parent == current) return false;
-                current = parent;
-            }
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or PathTooLongException)
-        {
-            return true;
-        }
-    }
-
-    public static CacheCleanupResult Apply(string? planToken, CacheCleanupContext? context = null,
-        IProcessRunner? runner = null, ICacheTrash? trash = null, CacheAuditWriter? audit = null,
-        CancellationToken cancellationToken = default)
-    {
-        context ??= new CacheCleanupContext();
-        var plan = Plan(context, cancellationToken);
-        if (string.IsNullOrWhiteSpace(planToken) || !string.Equals(planToken, plan.Token, StringComparison.OrdinalIgnoreCase))
-            return new(false, plan.Token, [],
-                "The cache cleanup plan is missing or has changed. Review the current list and repeat with its --plan value.");
-
-        if (audit is not null && !audit("cache-clean-plan", "package caches", plan.Token, "started", false))
-            return new(false, plan.Token, [], "Audit log unavailable; no caches were cleaned.");
-
-        var items = new List<CacheCleanupStepResult>();
-        string? operationError = null;
-        foreach (var entry in plan.Entries)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            if (!IsKnownCachePath(entry.Path, context))
-            {
-                var message = "Refused: path is outside the known cache locations.";
-                items.Add(new(entry.Tool, entry.Path, CacheCleanupAction.Refused, false, false, "refused", message));
-                if (!WriteAudit(audit, entry.Tool, entry.Path, message, "refused", false, ref operationError)) break;
-                continue;
-            }
-
-            if (!entry.Present)
-            {
-                var refused = !entry.Safe || entry.Action == CacheCleanupAction.Refused;
-                var message = entry.SafetyError ?? "Not present.";
-                items.Add(new(entry.Tool, entry.Path, entry.Action, false, !refused,
-                    refused ? "refused" : "skipped", message));
-                if (!WriteAudit(audit, entry.Tool, entry.Path, message, refused ? "refused" : "skipped", false, ref operationError)) break;
-                continue;
-            }
-
-            if (!entry.Safe || entry.Action == CacheCleanupAction.Refused)
-            {
-                var message = entry.SafetyError ?? "Refused: unsafe cache location.";
-                items.Add(new(entry.Tool, entry.Path, entry.Action, false, false, "refused", message));
-                if (!WriteAudit(audit, entry.Tool, entry.Path, message, "refused", false, ref operationError)) break;
-                continue;
-            }
-
-            if (entry.Action == CacheCleanupAction.Manual)
-            {
-                items.Add(new(entry.Tool, entry.Path, entry.Action, false, true, "manual", entry.Instruction));
-                if (!WriteAudit(audit, entry.Tool, entry.Path, entry.Instruction, "manual", false, ref operationError)) break;
-                continue;
-            }
-
-            if (entry.Action == CacheCleanupAction.Command)
-            {
-                if (entry.FileName is null)
-                {
-                    const string missing = "Refused: the planned command is missing.";
-                    items.Add(new(entry.Tool, entry.Path, entry.Action, false, false, "failed", missing));
-                    if (!WriteAudit(audit, entry.Tool, entry.Path, missing, "failed", false, ref operationError)) break;
-                    continue;
-                }
-
-                if (audit is not null && !audit("cache-clean", entry.Path,
-                        entry.Tool + ": " + entry.DisplayCommand, "started", false))
-                {
-                    operationError = "Audit log unavailable; no further cache steps were run.";
-                    break;
-                }
-
-                var (file, arguments) = context.ResolveCommand(entry.FileName, entry.Arguments);
-                var result = (runner ?? ProcessRunner.Shared).Run(file, arguments, TimeSpan.FromMinutes(10),
-                    ProcessRunner.NeutralWorkingDirectory, cancellationToken: cancellationToken);
-                if (result.Succeeded)
-                {
-                    var message = Summary(result.Combined, "Cache cleaned.");
-                    items.Add(new(entry.Tool, entry.Path, entry.Action, true, true, "completed", message));
-                    if (!WriteAudit(audit, entry.Tool, entry.Path, entry.Tool + ": " + message, "completed", false, ref operationError)) break;
-                }
-                else
-                {
-                    var message = result.Error ?? Summary(result.Combined,
-                        "Command failed with exit code " + result.ExitCode.ToString(System.Globalization.CultureInfo.InvariantCulture) + ".");
-                    items.Add(new(entry.Tool, entry.Path, entry.Action, true, false, "failed", message));
-                    if (!WriteAudit(audit, entry.Tool, entry.Path, entry.Tool + ": " + message, "failed", false, ref operationError)) break;
-                }
-                continue;
-            }
-
-            if (entry.Action == CacheCleanupAction.Trash)
-            {
-                if (trash is null)
-                {
-                    const string message = "No trash service is available; the cache was not moved.";
-                    items.Add(new(entry.Tool, entry.Path, entry.Action, false, false, "failed", message));
-                    if (!WriteAudit(audit, entry.Tool, entry.Path, message, "failed", false, ref operationError)) break;
-                    continue;
-                }
-
-                if (HasUnsafePath(entry.Path, context.FileSystem))
-                {
-                    const string message = "Refused: cache root is a symbolic link or reparse point.";
-                    items.Add(new(entry.Tool, entry.Path, entry.Action, false, false, "refused", message));
-                    if (!WriteAudit(audit, entry.Tool, entry.Path, message, "refused", false, ref operationError)) break;
-                    continue;
-                }
-
-                if (audit is not null && !audit("cache-clean", entry.Path,
-                        entry.Tool + ": move cache root to trash", "started", true))
-                {
-                    operationError = "Audit log unavailable; no further cache steps were run.";
-                    break;
-                }
-
-                try
-                {
-                    trash.Move(entry.Path);
-                    items.Add(new(entry.Tool, entry.Path, entry.Action, true, true, "trashed", "Moved to trash."));
-                    if (!WriteAudit(audit, entry.Tool, entry.Path, entry.Tool + ": moved to trash", "trashed", true, ref operationError)) break;
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
-                {
-                    items.Add(new(entry.Tool, entry.Path, entry.Action, true, false, "failed", ex.Message));
-                    if (!WriteAudit(audit, entry.Tool, entry.Path, entry.Tool + ": " + ex.Message, "failed", true, ref operationError)) break;
-                }
-                continue;
-            }
-
-            var unknown = "Refused: unsupported cache action.";
-            items.Add(new(entry.Tool, entry.Path, entry.Action, false, false, "refused", unknown));
-            if (!WriteAudit(audit, entry.Tool, entry.Path, unknown, "refused", false, ref operationError)) break;
-        }
-
-        var succeeded = operationError is null && items.All(item => item.Succeeded);
-        return new(succeeded, plan.Token, items, operationError);
-    }
-
-    private static bool WriteAudit(CacheAuditWriter? audit, string tool, string path, string detail,
-        string outcome, bool reversible, ref string? operationError)
-    {
-        if (audit is null) return true;
-        if (audit("cache-clean", path, tool + ": " + detail, outcome, reversible)) return true;
-        operationError = "Audit log unavailable; no further cache steps were run.";
-        return false;
-    }
-
-    private static string Summary(string combined, string fallback)
-    {
-        var text = combined.Trim();
-        if (text.Length == 0) return fallback;
-        return text.Length <= 300 ? text : text[..300] + "…";
-    }
-
     private static CachePlanEntry Inspect(CacheLocation location, CacheCleanupContext context,
         CancellationToken cancellationToken)
     {
@@ -446,7 +259,7 @@ public static class CacheCleanup
                 "Refused: the cache location could not be inspected.", location.FileName,
                 location.Arguments, "Cache location could not be inspected: " + attributeError, modified);
         }
-        if (attributes is not null && HasUnsafePath(path, context.FileSystem))
+        if (attributes is not null && PathSafety.HasLinkAllowMissing(path, context.FileSystem.GetAttributes))
         {
             safe = false;
             safetyError = "Refused: cache root or an ancestor is a symbolic link or reparse point.";

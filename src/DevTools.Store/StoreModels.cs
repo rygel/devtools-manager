@@ -1,3 +1,5 @@
+using DevTools.Providers;
+
 namespace DevTools.Store;
 
 public sealed class StoreConfig
@@ -63,6 +65,18 @@ public sealed class AuditEntry
     public string Outcome { get; set; } = "planned";
     public bool Reversible { get; set; }
 
-    /// <summary>For updates: the installed versions and paths before the command ran, and how to get back to them.</summary>
+    /// <summary>On a step's final entry: what happened, in words (the command output summary, the error, the restore result).</summary>
+    public string? Message { get; set; }
+
+    /// <summary>For updates and toolchain prunes: what existed before and how to get it back, in words, for people to read.</summary>
     public string? Rollback { get; set; }
+
+    /// <summary>For file edits: the byte-exact backup of the replaced file. Undo restores exactly this file.</summary>
+    public string? BackupPath { get; set; }
+
+    /// <summary>
+    /// For installs, updates and toolchain prunes: the commands that reverse the step, recorded when it ran.
+    /// Undo runs or shows these; it never re-derives them from the text fields.
+    /// </summary>
+    public List<ManagerCommand>? Reverse { get; set; }
 }

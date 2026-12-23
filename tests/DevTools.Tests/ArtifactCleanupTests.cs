@@ -47,7 +47,7 @@ public sealed class ArtifactCleanupTests
             var plan = ArtifactCleanup.Plan([project], projectPath);
             var fingerprint = ArtifactCleanup.Fingerprint(plan);
             File.WriteAllText(Path.Combine(targetPath, "new-file"), "new");
-            var result = CleanupExecution.Apply(store, projectPath, null, null, fingerprint);
+            var result = CleanupExecution.Apply(store, projectPath, null, null, confirmed: true, fingerprint);
             Assert.False(result.Succeeded);
             Assert.Contains("changed", result.Error, StringComparison.OrdinalIgnoreCase);
             Assert.True(File.Exists(Path.Combine(targetPath, "new-file")));
