@@ -278,7 +278,15 @@ public sealed class DesktopDiskBulkTests
             Assert.Equal(2, audits.Count(entry => entry.Action == "migrate" && entry.Outcome == "ok"));
             window.Close();
         }
-        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+        finally
+        {
+            // Windows can briefly retain a database handle after the window closes.
+            for (var attempt = 0; Directory.Exists(root); attempt++)
+            {
+                try { Directory.Delete(root, true); }
+                catch (IOException) when (attempt < 20) { Thread.Sleep(50); }
+            }
+        }
     }
 
     [Fact]

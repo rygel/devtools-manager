@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Serialization;
 using DevTools.Core.Model;
+using DevTools.Core.Resolution;
 
 namespace DevTools.Providers;
 
@@ -163,7 +164,9 @@ public static class ToolchainPrunePlanner
             var affected = ReferencingProjects(view, toolchain);
             if (affected.Count > 0 && !affected.All(project => IsForced(project, forcedNames, forcedPaths)))
             {
-                Refuse(toolchain, "referenced by active project", affected);
+                Refuse(toolchain, affected.Any(project => project.Stale)
+                    ? "referenced by a last-seen project"
+                    : "referenced by active project", affected);
                 continue;
             }
 
@@ -280,10 +283,14 @@ public static class ToolchainPrunePlanner
     private static List<ProjectRecord> ReferencingProjects(MachineView view, Toolchain toolchain)
     {
         var projects = new List<ProjectRecord>();
+        ResolutionEngine? lastSeenResolver = null;
         foreach (var project in view.Projects)
         {
             if (project.Project.State != ProjectState.Active) continue;
-            if (project.Resolution.Tools.Any(tool => tool.Toolchain is not null && SameInstall(tool.Toolchain, toolchain)))
+            var resolution = project.Project.Stale
+                ? (lastSeenResolver ??= new ResolutionEngine([toolchain])).Resolve(project.Project)
+                : project.Resolution;
+            if (resolution.Tools.Any(tool => tool.Toolchain is not null && SameInstall(tool.Toolchain, toolchain)))
                 projects.Add(project.Project);
         }
 

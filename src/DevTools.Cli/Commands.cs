@@ -103,6 +103,7 @@ internal static partial class Commands
             {
                 scannedAt = snapshot.ScannedAt,
                 roots = snapshot.Roots,
+                coverage = snapshot.RootCoverage,
                 stats = snapshot.Stats,
                 projects = snapshot.Projects.Count,
                 active = view.Stats.ActiveProjects,
@@ -113,6 +114,13 @@ internal static partial class Commands
                 missing = view.Stats.Missing.Select(m => new { tool = ToolKinds.Display(m.Tool), m.Constraint, projects = m.Projects.Count })
             });
             return 0;
+        }
+
+        foreach (var root in snapshot.RootCoverage)
+        {
+            Out.Line($"  {root.Status}: {root.Root}");
+            foreach (var path in root.UnavailablePaths.Where(path => path != root.Root))
+                Out.Line($"    unreadable: {path}");
         }
 
         var stats = snapshot.Stats;
@@ -583,7 +591,7 @@ internal static partial class Commands
                     required = m.Constraint,
                     projects = m.Projects
                 }),
-                conflicts = view.Conflicts.Select(c => new { c.Tool, c.VersionA, c.VersionB, c.ProjectA, c.ProjectB }),
+                conflicts = view.Conflicts.Select(c => new { c.Tool, c.VersionA, c.VersionB, c.ProjectA, c.ProjectB, c.ManagerCanHoldBoth }),
                 problems = view.Projects.Where(p => p.HasProblems).Select(p => new
                 {
                     name = p.Project.DisplayName,
@@ -625,7 +633,7 @@ internal static partial class Commands
         if (view.Conflicts.Count > 0)
         {
             Out.Line();
-            Out.Line("  " + Out.BoldText("conflicting pins"));
+            Out.Line("  " + Out.BoldText("version differences"));
             foreach (var conflict in view.Conflicts.Take(10))
                 Out.Line("    " + Out.YellowText("⚠") + " " + conflict.Describe());
         }
@@ -1113,10 +1121,9 @@ internal static partial class Commands
                 Detail = error ?? version, Outcome = version is null ? "failed" : "ok" }))
             return Usage(args, "The probe ran, but its result could not be recorded.");
         if (version is null) { Out.Line(Out.RedText("Probe failed: ") + error); return 1; }
-        var requirements = project.Requirements.Where(r => r.Tool == tool).ToList();
-        if (requirements.Count == 0) { Out.Line($"  effective {ToolKinds.Display(tool)}: {version}; no declaration found"); return 0; }
         var effective = new Toolchain { Tool = tool, Version = version, Path = executable, Health = ToolchainHealth.Ok };
-        var result = new ResolutionEngine([effective]).ResolveTool(tool, requirements);
+        var result = new ResolutionEngine([effective]).Resolve(project).Tools.FirstOrDefault(t => t.Tool == tool);
+        if (result is null) { Out.Line($"  effective {ToolKinds.Display(tool)}: {version}; no declaration found"); return 0; }
         Out.Line($"  process-selected: {version}  ·  declared: {result.ConstraintDisplay}  ·  {result.Status}");
         return result.IsProblem ? 1 : 0;
     }

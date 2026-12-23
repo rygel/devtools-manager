@@ -385,6 +385,8 @@ public sealed class ScanStats
     public Dictionary<string, int> PrunedByReason { get; set; } = [];
 }
 
+public sealed record ScanRootCoverage(string Root, string Status, IReadOnlyList<string> UnavailablePaths);
+
 /// <summary>The whole persisted world: projects, toolchains, and how we got them.</summary>
 public sealed class IndexSnapshot
 {
@@ -393,6 +395,8 @@ public sealed class IndexSnapshot
     public DateTimeOffset ScannedAt { get; set; }
 
     public List<string> Roots { get; set; } = [];
+
+    public List<ScanRootCoverage> RootCoverage { get; set; } = [];
 
     /// <summary>Configured scan roots, including roots unavailable during the last scan.</summary>
     public List<string> ConfiguredRoots { get; set; } = [];

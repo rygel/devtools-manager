@@ -280,7 +280,18 @@ public sealed partial class MainWindow
         }
 
         _dashboardBody.Children.Add(Ui.Divider());
-        _dashboardBody.Children.Add(Ui.Label("Conflicting pins"));
+        _dashboardBody.Children.Add(Ui.Label("Scan coverage"));
+        foreach (var root in view.Snapshot.RootCoverage)
+        {
+            _dashboardBody.Children.Add(Ui.Text($"{root.Status}: {root.Root}", 12));
+            foreach (var path in root.UnavailablePaths.Where(path => path != root.Root))
+                _dashboardBody.Children.Add(Ui.Dim("Unreadable: " + path, 11));
+        }
+        if (view.Snapshot.RootCoverage.Count == 0)
+            _dashboardBody.Children.Add(Ui.Dim("Run a scan to record coverage.", 12));
+
+        _dashboardBody.Children.Add(Ui.Divider());
+        _dashboardBody.Children.Add(Ui.Label("Version differences"));
         if (view.Conflicts.Count == 0)
         {
             _dashboardBody.Children.Add(Ui.Dim("No conflicting pinned versions.", 12));
@@ -372,11 +383,13 @@ public sealed partial class MainWindow
 
         IReadOnlyList<AuditEntry> audit = [];
         IReadOnlyList<ScanSummary> scans = [];
+        ScanChanges? changes = null;
         string? error = null;
         try
         {
             audit = _store.ReadAudit();
             scans = _store.ScanHistory();
+            changes = _store.Changes();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
         {
@@ -400,6 +413,20 @@ public sealed partial class MainWindow
 
         _activityBody.Children.Add(Ui.Divider());
         _activityBody.Children.Add(Ui.Label("Scan history"));
+        if (changes is { PreviousScanAt: not null })
+        {
+            var entries = changes.Added.Select(p => "Added: " + p.Path)
+                .Concat(changes.Removed.Select(p => "Removed: " + p.Path))
+                .Concat(changes.Changed.Select(p => "Changed: " + p.Path))
+                .Concat(changes.Moved.Select(p => $"Moved: {p.FromPath} to {p.ToPath}"))
+                .ToArray();
+            _activityBody.Children.Add(Ui.Label("Changes since the previous scan"));
+            foreach (var entry in entries.Take(20))
+                _activityBody.Children.Add(Ui.Dim(entry, 12));
+            if (entries.Length == 0) _activityBody.Children.Add(Ui.Dim("No project changes.", 12));
+            if (entries.Length > 20)
+                _activityBody.Children.Add(Ui.Dim($"{entries.Length - 20} more. Run devtools changes for the full list.", 12));
+        }
         _activityBody.Children.Add(Ui.Dim("Most recent scans of the local index first.", 12));
         if (scanRows.Length == 0) _activityBody.Children.Add(Ui.Dim("No scans recorded yet.", 12));
         else _activityBody.Children.Add(_activityScans);

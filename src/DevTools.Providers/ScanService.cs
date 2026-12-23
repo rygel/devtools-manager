@@ -125,6 +125,16 @@ public sealed class ScanService
             EnvironmentName = IndexSnapshot.CurrentEnvironmentName,
             Roots = walk.RootsScanned,
             ConfiguredRoots = walkOptions.Roots,
+            RootCoverage = walkOptions.Roots.Select(root =>
+            {
+                if (walk.RootsMissing.Contains(root))
+                    return new ScanRootCoverage(root, "unavailable", [root]);
+
+                var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+                var unavailable = walk.UnavailablePaths.Where(path => IsWithin(path, root, comparison))
+                    .Distinct().Order().ToArray();
+                return new ScanRootCoverage(root, unavailable.Length == 0 ? "complete" : "partial", unavailable);
+            }).ToList(),
             Projects = projects.OrderBy(p => p.Path).ToList(),
             Toolchains = toolchains.ToList(),
             Diagnostics = walk.Diagnostics.Concat(projects.SelectMany(p => p.Diagnostics)).Concat(pluginDiagnostics).ToList(),
