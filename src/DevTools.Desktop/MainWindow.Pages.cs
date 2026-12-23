@@ -175,7 +175,9 @@ public sealed partial class MainWindow
             var line = new Grid { ColumnDefinitions = new ColumnDefinitions("92,*,Auto"), ColumnSpacing = 10 };
             line.Children.Add(Ui.Text(ToolKinds.Display(tool.Tool), 13, bold: true, wrap: false));
             var detail = new StackPanel { Spacing = 1 };
-            detail.Children.Add(Ui.Text(tool.ConstraintDisplay + (tool.Toolchain is null ? "" : "  →  " + tool.Toolchain.Version), 13));
+            detail.Children.Add(Ui.Text($"Required: {tool.ConstraintDisplay}  |  Installed match: {tool.Toolchain?.Version ?? "none"}", 13));
+            detail.Children.Add(Ui.Dim("Selected: " +
+                EffectiveToolchainProbe.DescribeSelection(tool.Tool, project.Path, row.IsWsl), 11));
             var provenance = tool.Requirement?.Provenance.Describe();
             if (!string.IsNullOrEmpty(provenance)) detail.Children.Add(Ui.Dim(provenance, 11, mono: true));
             if (tool.Status is ResolutionStatus.Missing or ResolutionStatus.UnsatisfiedRange && tool.Nearest is not null)
@@ -542,7 +544,7 @@ public sealed partial class MainWindow
         var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"), ColumnSpacing = 10 };
         grid.Children.Add(Ui.Text(row.Path, 12, mono: true, wrap: false));
         grid.Children.Add(WithColumn(Ui.Text(row.Size, 12, Palette.TextDim, wrap: false), 1));
-        grid.Children.Add(WithColumn(Ui.Pill(row.Available ? "available" : "unsafe path", row.Available ? Palette.Ok : Palette.Bad), 2));
+        grid.Children.Add(WithColumn(Ui.Pill(row.Available ? "move to trash" : "unsafe path", row.Available ? Palette.Ok : Palette.Bad), 2));
         return grid;
     }
 

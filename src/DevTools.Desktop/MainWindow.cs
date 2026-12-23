@@ -433,8 +433,9 @@ public sealed partial class MainWindow : Window, IDisposable
         foreach (var view in _wslViews.Values) yield return (view, true);
     }
 
-    private async Task ScanAsync()
+    private async Task ScanAsync(string? retryRoot = null)
     {
+        if (!_scan.IsEnabled) return;
         var roots = _rootList.ToList();
         if (roots.Count == 0)
         {
@@ -450,7 +451,10 @@ public sealed partial class MainWindow : Window, IDisposable
         {
             var result = await new IndexScan(_store).RunAsync(new IndexScanOptions
             {
-                Roots = roots, Measure = _measure.IsChecked == true, CancellationToken = _shutdown.Token
+                Roots = retryRoot is null ? roots : null,
+                RetryRoot = retryRoot,
+                Measure = _measure.IsChecked == true,
+                CancellationToken = _shutdown.Token
             });
             if (result.Error is not null) { _status.Text = result.Error; return; }
             LoadSnapshot();

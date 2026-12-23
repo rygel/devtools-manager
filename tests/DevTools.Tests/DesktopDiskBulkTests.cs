@@ -267,7 +267,9 @@ public sealed class DesktopDiskBulkTests
             apply.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             WaitFor(window, () => File.ReadAllText(Path.Combine(api, ".nvmrc")) == "24\n" &&
                        File.ReadAllText(Path.Combine(web, ".nvmrc")) == "24\n" &&
-                       !apply.IsEnabled && token.Text == "", TimeSpan.FromSeconds(5));
+                       !apply.IsEnabled && token.Text == "" &&
+                       FindNamed<TextBlock>(window, "StatusText").Text?.StartsWith("Updated 2 files;", StringComparison.Ordinal) == true,
+                       TimeSpan.FromSeconds(5));
             Assert.Equal("", token.Text);
             Assert.Equal("20\n", File.ReadAllText(Path.Combine(other, ".nvmrc")));
             Assert.True(Directory.Exists(Path.Combine(storeDirectory, "backups")));
@@ -276,7 +278,15 @@ public sealed class DesktopDiskBulkTests
             Assert.Equal(2, audits.Count(entry => entry.Action == "migrate" && entry.Outcome == "ok"));
             window.Close();
         }
-        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+        finally
+        {
+            // Windows can briefly retain a database handle after the window closes.
+            for (var attempt = 0; Directory.Exists(root); attempt++)
+            {
+                try { Directory.Delete(root, true); }
+                catch (IOException) when (attempt < 20) { Thread.Sleep(50); }
+            }
+        }
     }
 
     [Fact]

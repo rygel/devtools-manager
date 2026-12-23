@@ -24,7 +24,10 @@ public sealed record ScanChanges(
     IReadOnlyList<ScanProject> Added,
     IReadOnlyList<ScanProject> Removed,
     IReadOnlyList<ScanProject> Changed,
-    IReadOnlyList<ScanMove> Moved);
+    IReadOnlyList<ScanMove> Moved)
+{
+    public IReadOnlyList<string> EnvironmentChanges { get; init; } = [];
+}
 
 /// <summary>
 /// Durable state in one SQLite database, <c>devtools.db</c>: the current index, user configuration,
@@ -59,6 +62,9 @@ public sealed class SqliteStore
             state TEXT NOT NULL,
             digest TEXT NOT NULL,
             PRIMARY KEY (scan_id, project_key));
+        CREATE TABLE IF NOT EXISTS scan_environment (
+            scan_id INTEGER PRIMARY KEY REFERENCES scans(id) ON DELETE CASCADE,
+            entries TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT NOT NULL, json TEXT NOT NULL);
         """;
 
@@ -256,7 +262,30 @@ public sealed class SqliteStore
         }
 
         var removed = removedCandidates.Where(p => !consumedRemoved.Contains(p.Key)).ToList();
-        return new ScanChanges(recent[0].ScannedAt, recent[1].ScannedAt, added, removed, changed, moved);
+        return new ScanChanges(recent[0].ScannedAt, recent[1].ScannedAt, added, removed, changed, moved)
+        {
+            EnvironmentChanges = ReadEnvironmentChanges(connection, recent[0].Id, recent[1].Id)
+        };
+    }
+
+    private static string[] ReadEnvironmentChanges(SqliteConnection connection, long currentId, long previousId)
+    {
+        if (ScalarLong(connection, "SELECT count(*) FROM sqlite_master WHERE name = 'scan_environment'") == 0)
+            return [];
+
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT entries FROM scan_environment WHERE scan_id = $id";
+        var id = command.Parameters.AddWithValue("$id", currentId);
+        var current = command.ExecuteScalar() as string;
+        id.Value = previousId;
+        var previous = command.ExecuteScalar() as string;
+        if (current is null || previous is null) return [];
+
+        var before = JsonSerializer.Deserialize<string[]>(previous, Options) ?? [];
+        var after = JsonSerializer.Deserialize<string[]>(current, Options) ?? [];
+        return after.Except(before, StringComparer.Ordinal).Order(StringComparer.Ordinal).Select(value => "+ " + value)
+            .Concat(before.Except(after, StringComparer.Ordinal).Order(StringComparer.Ordinal).Select(value => "- " + value))
+            .ToArray();
     }
 
     private static string NormalizePathForComparison(string path)
@@ -434,6 +463,14 @@ public sealed class SqliteStore
             ("$projects", snapshot.Projects.Count),
             ("$toolchains", snapshot.Toolchains.Count));
         var scanId = ScalarLong(connection, "SELECT last_insert_rowid()");
+        var environment = snapshot.Toolchains.Where(tool => !tool.Stale)
+            .Select(tool => $"Toolchain {ToolKinds.Display(tool.Tool)} {tool.Version} at {tool.Path}")
+            .Concat(snapshot.Projects.Where(project => project.State == ProjectState.Active)
+                .SelectMany(project => project.Requirements.Select(requirement =>
+                    $"Requirement {project.DisplayName} [{project.Key}]: {ToolKinds.Display(requirement.Tool)} {requirement.Raw}")))
+            .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+        Run(connection, "INSERT INTO scan_environment (scan_id, entries) VALUES ($scan, $entries)",
+            ("$scan", scanId), ("$entries", JsonSerializer.Serialize(environment, Options)));
 
         foreach (var project in snapshot.Projects)
         {

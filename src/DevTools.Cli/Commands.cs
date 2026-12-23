@@ -103,6 +103,7 @@ internal static partial class Commands
             {
                 scannedAt = snapshot.ScannedAt,
                 roots = snapshot.Roots,
+                coverage = snapshot.RootCoverage,
                 stats = snapshot.Stats,
                 projects = snapshot.Projects.Count,
                 active = view.Stats.ActiveProjects,
@@ -113,6 +114,13 @@ internal static partial class Commands
                 missing = view.Stats.Missing.Select(m => new { tool = ToolKinds.Display(m.Tool), m.Constraint, projects = m.Projects.Count })
             });
             return 0;
+        }
+
+        foreach (var root in snapshot.RootCoverage)
+        {
+            Out.Line($"  {root.Status}: {root.Root}");
+            foreach (var path in root.UnavailablePaths.Where(path => path != root.Root))
+                Out.Line($"    unreadable: {path}");
         }
 
         var stats = snapshot.Stats;
@@ -243,6 +251,7 @@ internal static partial class Commands
     private static IndexScanOptions ScanOptions(Args args) => new()
     {
         Roots = args.Positional.Count > 0 ? args.Positional : null,
+        RetryRoot = args.Value("retry-root"),
         MaxDepth = args.Value("depth") is { } depth && int.TryParse(depth, out var parsed) ? parsed : null,
         FollowSymlinks = args.Has("follow-symlinks") ? true : null,
         Measure = args.Has("measure") ? true : null,
@@ -384,6 +393,7 @@ internal static partial class Commands
                     required = t.ConstraintDisplay,
                     status = t.Status,
                     installed = t.Toolchain?.Version,
+                    selected = EffectiveToolchainProbe.DescribeSelection(t.Tool, project.Project.Path),
                     nearest = t.Nearest?.Version,
                     detail = t.Detail,
                     provenance = t.Requirement?.Provenance,
@@ -444,6 +454,7 @@ internal static partial class Commands
                      Truncate(tool.ConstraintDisplay, 16).PadRight(18) +
                      Truncate(tool.Requirement?.Provenance.Describe() ?? "", 36).PadRight(38) +
                      status);
+            Out.Line("    Selected: " + EffectiveToolchainProbe.DescribeSelection(tool.Tool, record.Path));
         }
 
         PrintFrameworks(record);
@@ -581,7 +592,7 @@ internal static partial class Commands
                     required = m.Constraint,
                     projects = m.Projects
                 }),
-                conflicts = view.Conflicts.Select(c => new { c.Tool, c.VersionA, c.VersionB, c.ProjectA, c.ProjectB }),
+                conflicts = view.Conflicts.Select(c => new { c.Tool, c.VersionA, c.VersionB, c.ProjectA, c.ProjectB, c.ManagerCanHoldBoth }),
                 problems = view.Projects.Where(p => p.HasProblems).Select(p => new
                 {
                     name = p.Project.DisplayName,
@@ -623,7 +634,7 @@ internal static partial class Commands
         if (view.Conflicts.Count > 0)
         {
             Out.Line();
-            Out.Line("  " + Out.BoldText("conflicting pins"));
+            Out.Line("  " + Out.BoldText("version differences"));
             foreach (var conflict in view.Conflicts.Take(10))
                 Out.Line("    " + Out.YellowText("⚠") + " " + conflict.Describe());
         }
@@ -740,7 +751,8 @@ internal static partial class Commands
                 added = changes.Added,
                 removed = changes.Removed,
                 moved = changes.Moved,
-                changed = changes.Changed
+                changed = changes.Changed,
+                environmentChanges = changes.EnvironmentChanges
             });
             return 0;
         }
@@ -752,6 +764,7 @@ internal static partial class Commands
         }
 
         Out.Line($"Changes from {changes.PreviousScanAt.Value.ToLocalTime():yyyy-MM-dd HH:mm} to {changes.CurrentScanAt.ToLocalTime():yyyy-MM-dd HH:mm}");
+        foreach (var change in changes.EnvironmentChanges) Out.Line("  " + change);
         if (changes.Added.Count + changes.Removed.Count + changes.Moved.Count + changes.Changed.Count == 0)
         {
             Out.Line(Out.DimText("  no projects were added, removed, moved or changed"));
@@ -1111,10 +1124,9 @@ internal static partial class Commands
                 Detail = error ?? version, Outcome = version is null ? "failed" : "ok" }))
             return Usage(args, "The probe ran, but its result could not be recorded.");
         if (version is null) { Out.Line(Out.RedText("Probe failed: ") + error); return 1; }
-        var requirements = project.Requirements.Where(r => r.Tool == tool).ToList();
-        if (requirements.Count == 0) { Out.Line($"  effective {ToolKinds.Display(tool)}: {version}; no declaration found"); return 0; }
         var effective = new Toolchain { Tool = tool, Version = version, Path = executable, Health = ToolchainHealth.Ok };
-        var result = new ResolutionEngine([effective]).ResolveTool(tool, requirements);
+        var result = new ResolutionEngine([effective]).Resolve(project).Tools.FirstOrDefault(t => t.Tool == tool);
+        if (result is null) { Out.Line($"  effective {ToolKinds.Display(tool)}: {version}; no declaration found"); return 0; }
         Out.Line($"  process-selected: {version}  ·  declared: {result.ConstraintDisplay}  ·  {result.Status}");
         return result.IsProblem ? 1 : 0;
     }
@@ -2562,6 +2574,7 @@ internal static partial class Commands
         Out.Line();
         Out.Line("  " + Out.DimText("DISCOVERY"));
         Out.Line("    devtools scan [roots…]        scan configured roots and build the index");
+        Out.Line("      --retry-root PATH           rescan one indexed root and retain the other roots");
         Out.Line("      --depth N                   maximum depth below a root (default 12)");
         Out.Line("      --measure                   also measure project + artifact size");
         Out.Line("      --no-inventory              skip toolchain discovery");
