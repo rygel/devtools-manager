@@ -36,6 +36,9 @@ public static class EffectiveToolchainProbe
             : $"DevTools PATH: {executable}";
         if (wrapper is not null && File.Exists(Path.Combine(projectPath, wrapper)))
             selection = $"project wrapper available: {wrapper}; {selection}";
+        if (tool is ToolKind.Jdk or ToolKind.Maven or ToolKind.Gradle &&
+            Environment.GetEnvironmentVariable("JAVA_HOME") is { Length: > 0 } javaHome)
+            selection += $"; DevTools JAVA_HOME: {javaHome}";
         return $"Unverified ({selection})";
     }
 

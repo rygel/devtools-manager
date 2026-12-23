@@ -283,7 +283,15 @@ public sealed partial class MainWindow
         _dashboardBody.Children.Add(Ui.Label("Scan coverage"));
         foreach (var root in view.Snapshot.RootCoverage)
         {
-            _dashboardBody.Children.Add(Ui.Text($"{root.Status}: {root.Root}", 12));
+            var coverage = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            coverage.Children.Add(Ui.Text($"{root.Status}: {root.Root}", 12));
+            if (_selectedEnvironmentKey.Length == 0 && root.Status != "complete")
+            {
+                var retry = Ui.Button("Retry root");
+                retry.Click += async (_, _) => await ScanAsync(root.Root);
+                coverage.Children.Add(retry);
+            }
+            _dashboardBody.Children.Add(coverage);
             foreach (var path in root.UnavailablePaths.Where(path => path != root.Root))
                 _dashboardBody.Children.Add(Ui.Dim("Unreadable: " + path, 11));
         }
@@ -419,6 +427,7 @@ public sealed partial class MainWindow
                 .Concat(changes.Removed.Select(p => "Removed: " + p.Path))
                 .Concat(changes.Changed.Select(p => "Changed: " + p.Path))
                 .Concat(changes.Moved.Select(p => $"Moved: {p.FromPath} to {p.ToPath}"))
+                .Concat(changes.EnvironmentChanges)
                 .ToArray();
             _activityBody.Children.Add(Ui.Label("Changes since the previous scan"));
             foreach (var entry in entries.Take(20))

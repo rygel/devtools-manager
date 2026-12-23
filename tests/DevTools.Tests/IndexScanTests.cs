@@ -76,6 +76,26 @@ public sealed class IndexScanTests : IDisposable
     }
 
     [Fact]
+    public async Task RetryUpdatesOnlyTheSelectedRootAndKeepsTheConfiguration()
+    {
+        var other = Path.Combine(_root, "other");
+        Directory.CreateDirectory(other);
+        File.WriteAllText(Path.Combine(other, "package.json"), """{ "name": "web" }""");
+        await _scan.RunAsync(new IndexScanOptions { Roots = [_code, other], MaxDepth = 6, IncludeInventory = false });
+        File.Delete(Path.Combine(other, "package.json"));
+        File.WriteAllText(Path.Combine(_code, "a", "b", "api", ".nvmrc"), "24\n");
+
+        var retry = await _scan.RunAsync(new IndexScanOptions { RetryRoot = _code, MaxDepth = 6, IncludeInventory = false });
+
+        Assert.True(retry.Succeeded, retry.Error);
+        Assert.Equal([_code, other], _store.LoadConfig().Roots);
+        Assert.Contains(retry.Snapshot!.Projects, project => project.Name == "web");
+        Assert.Contains(_store.Changes()!.EnvironmentChanges, change =>
+            change.StartsWith("+ Requirement api ", StringComparison.Ordinal) &&
+            change.EndsWith(" 24", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task ARunRefusesWhileAnotherOperationHoldsTheIndex()
     {
         using (_store.TryAcquireScanLock())

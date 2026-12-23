@@ -544,7 +544,7 @@ public sealed partial class MainWindow
         var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"), ColumnSpacing = 10 };
         grid.Children.Add(Ui.Text(row.Path, 12, mono: true, wrap: false));
         grid.Children.Add(WithColumn(Ui.Text(row.Size, 12, Palette.TextDim, wrap: false), 1));
-        grid.Children.Add(WithColumn(Ui.Pill(row.Available ? "available" : "unsafe path", row.Available ? Palette.Ok : Palette.Bad), 2));
+        grid.Children.Add(WithColumn(Ui.Pill(row.Available ? "move to trash" : "unsafe path", row.Available ? Palette.Ok : Palette.Bad), 2));
         return grid;
     }
 

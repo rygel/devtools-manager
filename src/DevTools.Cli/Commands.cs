@@ -251,6 +251,7 @@ internal static partial class Commands
     private static IndexScanOptions ScanOptions(Args args) => new()
     {
         Roots = args.Positional.Count > 0 ? args.Positional : null,
+        RetryRoot = args.Value("retry-root"),
         MaxDepth = args.Value("depth") is { } depth && int.TryParse(depth, out var parsed) ? parsed : null,
         FollowSymlinks = args.Has("follow-symlinks") ? true : null,
         Measure = args.Has("measure") ? true : null,
@@ -750,7 +751,8 @@ internal static partial class Commands
                 added = changes.Added,
                 removed = changes.Removed,
                 moved = changes.Moved,
-                changed = changes.Changed
+                changed = changes.Changed,
+                environmentChanges = changes.EnvironmentChanges
             });
             return 0;
         }
@@ -762,6 +764,7 @@ internal static partial class Commands
         }
 
         Out.Line($"Changes from {changes.PreviousScanAt.Value.ToLocalTime():yyyy-MM-dd HH:mm} to {changes.CurrentScanAt.ToLocalTime():yyyy-MM-dd HH:mm}");
+        foreach (var change in changes.EnvironmentChanges) Out.Line("  " + change);
         if (changes.Added.Count + changes.Removed.Count + changes.Moved.Count + changes.Changed.Count == 0)
         {
             Out.Line(Out.DimText("  no projects were added, removed, moved or changed"));
@@ -2571,6 +2574,7 @@ internal static partial class Commands
         Out.Line();
         Out.Line("  " + Out.DimText("DISCOVERY"));
         Out.Line("    devtools scan [roots…]        scan configured roots and build the index");
+        Out.Line("      --retry-root PATH           rescan one indexed root and retain the other roots");
         Out.Line("      --depth N                   maximum depth below a root (default 12)");
         Out.Line("      --measure                   also measure project + artifact size");
         Out.Line("      --no-inventory              skip toolchain discovery");

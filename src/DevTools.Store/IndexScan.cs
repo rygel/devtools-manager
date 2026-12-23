@@ -12,6 +12,8 @@ public sealed record IndexScanOptions
     /// <summary>Scan these roots instead of the configured ones and keep them as the configured roots.</summary>
     public IReadOnlyList<string>? Roots { get; init; }
 
+    public string? RetryRoot { get; init; }
+
     public int? MaxDepth { get; init; }
 
     public bool? FollowSymlinks { get; init; }
@@ -54,6 +56,15 @@ public sealed class IndexScan(SqliteStore store, ScanService? service = null)
 
         var config = store.LoadConfig();
         var roots = ResolveRoots(config, options);
+        var previous = store.Load();
+        var configured = ResolveRoots(config, options with { RetryRoot = null });
+        if (options.RetryRoot is not null)
+        {
+            if (previous is null || options.Roots is { Count: > 0 } ||
+                !configured.Any(root => SamePath(root, roots[0])) ||
+                !previous.ConfiguredRoots.Any(root => SamePath(root, roots[0])))
+                return new(null, roots, "Retry requires one configured root from the current index.");
+        }
         if (roots.Count == 0) return new(null, [], NoRoots);
 
         var measure = options.Measure ?? config.MeasureSizes;
@@ -65,20 +76,50 @@ public sealed class IndexScan(SqliteStore store, ScanService? service = null)
             Excludes = config.Excludes,
             MeasureSizes = measure,
             MeasureToolchains = measure,
-            IncludeInventory = options.IncludeInventory,
+            IncludeInventory = options.RetryRoot is null && options.IncludeInventory,
             AllowProbing = options.AllowProbing,
             CancellationToken = options.CancellationToken
-        }, store.Load()).ConfigureAwait(false);
+        }, previous).ConfigureAwait(false);
+
+        if (options.RetryRoot is not null)
+        {
+            var retryRoot = roots[0];
+            snapshot.ConfiguredRoots = [.. configured];
+            snapshot.Roots.AddRange(previous!.Roots.Where(root => !SamePath(root, retryRoot)));
+            snapshot.RootCoverage.AddRange(previous.RootCoverage.Where(root => !SamePath(root.Root, retryRoot)));
+            snapshot.Stats.Partial |= snapshot.RootCoverage.Any(root => root.Status != "complete");
+            var keys = snapshot.Projects.Select(project => project.Key).ToHashSet(StringComparer.Ordinal);
+            snapshot.Projects.AddRange(previous.Projects.Where(project =>
+                !IsWithin(project.Path, retryRoot) && !keys.Contains(project.Key)));
+            snapshot.Projects = snapshot.Projects.OrderBy(project => project.Path).ToList();
+            snapshot.Stats.ProjectsFound = snapshot.Projects.Count(project => project.State == ProjectState.Active);
+            snapshot.Stats.ProjectsSuppressed = snapshot.Projects.Count(project => project.State == ProjectState.Suppressed);
+        }
 
         store.Save(snapshot);
-        config.Roots = [.. roots];
+        config.Roots = [.. configured];
         config.Initialised = true;
         store.SaveConfig(config);
         return new(snapshot, roots, null);
     }
 
+    private static StringComparison PathComparison => OperatingSystem.IsWindows()
+        ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
+    private static bool SamePath(string left, string right) =>
+        string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(left)),
+            Path.TrimEndingDirectorySeparator(Path.GetFullPath(right)), PathComparison);
+
+    private static bool IsWithin(string path, string root)
+    {
+        var relative = Path.GetRelativePath(root, path);
+        return !Path.IsPathRooted(relative) && relative != ".." &&
+               !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal);
+    }
+
     private static List<string> ResolveRoots(StoreConfig config, IndexScanOptions options)
     {
+        if (options.RetryRoot is { } retry) return [PlatformPaths.Expand(retry)];
         if (options.Roots is { Count: > 0 } given) return given.Select(PlatformPaths.Expand).ToList();
         return config.Roots.Count > 0 ? [.. config.Roots] : StoreConfig.WithDefaults().Roots;
     }
