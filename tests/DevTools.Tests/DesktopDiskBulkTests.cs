@@ -267,7 +267,9 @@ public sealed class DesktopDiskBulkTests
             apply.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             WaitFor(window, () => File.ReadAllText(Path.Combine(api, ".nvmrc")) == "24\n" &&
                        File.ReadAllText(Path.Combine(web, ".nvmrc")) == "24\n" &&
-                       !apply.IsEnabled && token.Text == "", TimeSpan.FromSeconds(5));
+                       !apply.IsEnabled && token.Text == "" &&
+                       FindNamed<TextBlock>(window, "StatusText").Text?.StartsWith("Updated 2 files;", StringComparison.Ordinal) == true,
+                       TimeSpan.FromSeconds(5));
             Assert.Equal("", token.Text);
             Assert.Equal("20\n", File.ReadAllText(Path.Combine(other, ".nvmrc")));
             Assert.True(Directory.Exists(Path.Combine(storeDirectory, "backups")));

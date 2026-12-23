@@ -384,6 +384,7 @@ internal static partial class Commands
                     required = t.ConstraintDisplay,
                     status = t.Status,
                     installed = t.Toolchain?.Version,
+                    selected = EffectiveToolchainProbe.DescribeSelection(t.Tool, project.Project.Path),
                     nearest = t.Nearest?.Version,
                     detail = t.Detail,
                     provenance = t.Requirement?.Provenance,
@@ -444,6 +445,7 @@ internal static partial class Commands
                      Truncate(tool.ConstraintDisplay, 16).PadRight(18) +
                      Truncate(tool.Requirement?.Provenance.Describe() ?? "", 36).PadRight(38) +
                      status);
+            Out.Line("    Selected: " + EffectiveToolchainProbe.DescribeSelection(tool.Tool, record.Path));
         }
 
         PrintFrameworks(record);
