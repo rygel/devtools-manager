@@ -54,10 +54,11 @@ public sealed partial class MainWindow
         _problemsOnly.Margin = new Thickness(16, 0, 0, 0);
         _projectCount.Margin = new Thickness(16, 0, 0, 0);
         _projectCount.VerticalAlignment = VerticalAlignment.Center;
-        var toolbar = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"), Margin = new Thickness(0, 0, 0, 12) };
+        var toolbar = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto,Auto"), Margin = new Thickness(0, 0, 0, 12) };
         toolbar.Children.Add(_search);
         toolbar.Children.Add(WithColumn(_problemsOnly, 1));
-        toolbar.Children.Add(WithColumn(_projectCount, 2));
+        toolbar.Children.Add(WithColumn(_multiSelect, 2));
+        toolbar.Children.Add(WithColumn(_projectCount, 3));
 
         var list = new Grid { Children = { _projects, EmptyOverlay(_projectsEmpty) } };
         _openFolder.Click += (_, _) => Launch(LaunchKind.Folder, "folder");
@@ -66,7 +67,8 @@ public sealed partial class MainWindow
         _copyMise.Click += async (_, _) => await CopyMiseAsync();
         var shortcuts = new WrapPanel { Orientation = Orientation.Horizontal, Children = { _openFolder, _openTerminal, _openEditor, _copyMise } };
         foreach (var shortcut in shortcuts.Children) shortcut.Margin = new Thickness(0, 0, 6, 6);
-        var detail = DetailPane(new StackPanel { Spacing = 14, Children = { _projectDetail, _copyEnvironment, shortcuts } });
+        var bulkPanel = BuildBulkActionsPanel();
+        var detail = DetailPane(new StackPanel { Spacing = 14, Children = { bulkPanel, _projectDetail, _copyEnvironment, shortcuts } });
         _projectShortcuts = shortcuts;
         return new Grid
         {
@@ -75,7 +77,7 @@ public sealed partial class MainWindow
         };
     }
 
-    private static Control ProjectRowView(ProjectRow? row)
+    private Control ProjectRowView(ProjectRow? row)
     {
         if (row is null) return new Panel();
         var project = row.View.Project;
@@ -83,12 +85,39 @@ public sealed partial class MainWindow
         var name = Ui.Text(project.DisplayName, 13, bold: true, wrap: false);
         var path = Ui.Dim(project.Path, 11, mono: true, wrap: false);
         var text = new StackPanel { Spacing = 2, Children = { name, path } };
-        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 12 };
+        var multiSelect = _multiSelect.IsChecked == true;
+        var grid = new Grid
+        {
+            ColumnDefinitions = multiSelect ? new ColumnDefinitions("Auto,Auto,*,Auto") : new ColumnDefinitions("Auto,*,Auto"),
+            ColumnSpacing = 12
+        };
+        var column = 0;
+        if (multiSelect)
+        {
+            var key = ProjectKey(row);
+            var check = new BulkProjectCheckBox
+            {
+                Name = "BulkProjectCheckBox",
+                SelectionKey = key,
+                ProjectPath = project.Path,
+                ProjectName = project.DisplayName,
+                IsWslProject = row.IsWsl,
+                IsChecked = _bulkSelectedKeys.Contains(key),
+                VerticalAlignment = VerticalAlignment.Top,
+                Margin = new Thickness(0, 2, 0, 0)
+            };
+            AutomationProperties.SetName(check, "Select " + project.DisplayName + " for bulk actions");
+            ToolTip.SetTip(check, row.IsWsl
+                ? "WSL project: excluded from local bulk actions"
+                : "Select " + project.DisplayName + " for bulk actions");
+            check.IsCheckedChanged += (_, _) => SetBulkSelected(check.SelectionKey, check.IsChecked == true);
+            grid.Children.Add(WithColumn(check, column++));
+        }
         var dot = Ui.Dot(StatusColor(row.Status));
         dot.VerticalAlignment = VerticalAlignment.Top;
         dot.Margin = new Thickness(0, 5, 0, 0);
-        grid.Children.Add(dot);
-        grid.Children.Add(WithColumn(text, 1));
+        grid.Children.Add(WithColumn(dot, column++));
+        grid.Children.Add(WithColumn(text, column++));
         var eco = Ui.Dim(ecosystems, 11, wrap: false);
         eco.MaxWidth = 150;
         eco.TextTrimming = TextTrimming.CharacterEllipsis;
@@ -102,7 +131,7 @@ public sealed partial class MainWindow
             if (project.Frameworks.Count > 2) chips.Children.Add(Ui.Chip("+" + (project.Frameworks.Count - 2)));
             tags.Children.Add(chips);
         }
-        grid.Children.Add(WithColumn(tags, 2));
+        grid.Children.Add(WithColumn(tags, column));
         AutomationProperties.SetName(grid, row.Status == "ok" ? project.DisplayName : project.DisplayName + ", " + row.Status);
         return grid;
     }
@@ -134,6 +163,9 @@ public sealed partial class MainWindow
             stack.Children.Add(Ui.Dim("Last activity " + FormatAge(project.LastActivityAt.Value), 12));
 
         stack.Children.Add(Ui.Divider());
+        stack.Children.Add(BuildProjectAnnotations(row));
+
+        stack.Children.Add(Ui.Divider());
         stack.Children.Add(Ui.Label("Requirements"));
         var tools = row.View.Resolution.Tools;
         if (tools.Count == 0)
@@ -143,7 +175,9 @@ public sealed partial class MainWindow
             var line = new Grid { ColumnDefinitions = new ColumnDefinitions("92,*,Auto"), ColumnSpacing = 10 };
             line.Children.Add(Ui.Text(ToolKinds.Display(tool.Tool), 13, bold: true, wrap: false));
             var detail = new StackPanel { Spacing = 1 };
-            detail.Children.Add(Ui.Text(tool.ConstraintDisplay + (tool.Toolchain is null ? "" : "  →  " + tool.Toolchain.Version), 13));
+            detail.Children.Add(Ui.Text($"Required: {tool.ConstraintDisplay}  |  Installed match: {tool.Toolchain?.Version ?? "none"}", 13));
+            detail.Children.Add(Ui.Dim("Selected: " +
+                EffectiveToolchainProbe.DescribeSelection(tool.Tool, project.Path, row.IsWsl), 11));
             var provenance = tool.Requirement?.Provenance.Describe();
             if (!string.IsNullOrEmpty(provenance)) detail.Children.Add(Ui.Dim(provenance, 11, mono: true));
             if (tool.Status is ResolutionStatus.Missing or ResolutionStatus.UnsatisfiedRange && tool.Nearest is not null)
@@ -343,12 +377,13 @@ public sealed partial class MainWindow
             stack.Children.Add(Ui.Text("Release line " + eol.Cycle + ": " + eol.Describe(), 12,
                 eol.State == EolState.Ended ? Palette.Bad : eol.State == EolState.EndingSoon ? Palette.Warn : Palette.TextDim));
         if (_checkEol && !row.IsWsl && FreshnessAssessor.Assess(_eolData, tool) is { State: not FreshnessState.Unknown } fresh)
-            stack.Children.Add(Ui.Text("Release data: " + fresh.Describe(), 12,
+            stack.Children.Add(Ui.Text("Release data: " + fresh.DescribeWithReleaseNotes(), 12,
                 fresh.State == FreshnessState.Outdated ? Palette.Accent : Palette.TextDim));
         if (tool.HealthDetail is not null) stack.Children.Add(Ui.Text(tool.HealthDetail, 12, Palette.Warn));
         var unverified =tool.Health == ToolchainHealth.Unverified && !tool.Stale;
         if (unverified)
             stack.Children.Add(Ui.Dim("This installation has not been confirmed. Verifying runs its executable once to read the version.", 12));
+        stack.Children.Add(BuildGlobalDefaultSection(row));
         _verifyTool.IsVisible = unverified;
         _toolDetail.Content = stack;
     }
@@ -375,6 +410,21 @@ public sealed partial class MainWindow
     {
         _disk.ItemTemplate = new FuncDataTemplate<DiskRow>((row, _) => DiskRowView(row));
         _disk.SelectionChanged += (_, _) => ShowDisk();
+        AutomationProperties.SetName(_diskSearch, "Search disk usage");
+        _diskSearch.TextChanged += (_, _) => PopulateDisk();
+        _diskSearch.KeyDown += (_, e) =>
+        {
+            if (e.Key != Avalonia.Input.Key.Escape || string.IsNullOrEmpty(_diskSearch.Text)) return;
+            _diskSearch.Text = "";
+            e.Handled = true;
+        };
+        _diskCount.Margin = new Thickness(16, 0, 0, 0);
+        _diskCount.VerticalAlignment = VerticalAlignment.Center;
+        InitializeDiskModeControls();
+        var toolbar = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 14, Margin = new Thickness(0, 0, 0, 12) };
+        toolbar.Children.Add(_diskMode);
+        toolbar.Children.Add(WithColumn(_diskSearch, 1));
+        toolbar.Children.Add(WithColumn(_diskCount, 2));
         _cleanupTargets.ItemTemplate = new FuncDataTemplate<CleanupRow>((row, _) => CleanupRowView(row));
         _cleanupTargets.Height = 170;
         _inspectCleanup.Click += async (_, _) =>
@@ -400,7 +450,48 @@ public sealed partial class MainWindow
             _moveToTrash,
             Ui.Dim("Targets go to the system trash, not straight to deletion. Sizes are logical file bytes.", 11)
         }});
-        return MasterDetail(_disk, detail);
+        var projectsPanel = new Grid
+        {
+            RowDefinitions = new RowDefinitions("Auto,*"),
+            Children =
+            {
+                BuildProjectTreemapSection(),
+                WithRow(MasterDetail(_disk, detail), 1)
+            }
+        };
+        _diskProjectsPanel = projectsPanel;
+        _diskToolchainsPanel = BuildToolchainsAndCachesPage();
+        _diskToolchainsPanel.IsVisible = false;
+        var host = new Grid();
+        host.Children.Add(_diskProjectsPanel);
+        host.Children.Add(_diskToolchainsPanel);
+        return new Grid
+        {
+            RowDefinitions = new RowDefinitions("Auto,*"),
+            Children = { toolbar, WithRow(host, 1) }
+        };
+    }
+
+    private DiskRow[] FilteredDiskRows()
+    {
+        var query = _diskSearch.Text?.Trim() ?? "";
+        return _allDiskRows.Where(row => query.Length == 0 ||
+            row.Plain.Contains(query, StringComparison.OrdinalIgnoreCase)).ToArray();
+    }
+
+    /// <summary>Filters the disk list by name, path or environment. The selection survives while the filter still shows it.</summary>
+    private void PopulateDisk()
+    {
+        var query = _diskSearch.Text?.Trim() ?? "";
+        var rows = FilteredDiskRows();
+        var selected = _disk.SelectedItem as DiskRow;
+        _disk.ItemsSource = rows;
+        if (selected is not null)
+            _disk.SelectedItem = rows.FirstOrDefault(row => row.Project.Path == selected.Project.Path && row.Machine == selected.Machine);
+        _diskCount.Text = query.Length == 0
+            ? _allDiskRows.Length.ToString("N0") + (_allDiskRows.Length == 1 ? " project" : " projects")
+            : rows.Length.ToString("N0") + " of " + _allDiskRows.Length.ToString("N0");
+        RenderProjectTreemap(rows);
     }
 
     private static Control DiskRowView(DiskRow? row)
@@ -453,7 +544,7 @@ public sealed partial class MainWindow
         var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"), ColumnSpacing = 10 };
         grid.Children.Add(Ui.Text(row.Path, 12, mono: true, wrap: false));
         grid.Children.Add(WithColumn(Ui.Text(row.Size, 12, Palette.TextDim, wrap: false), 1));
-        grid.Children.Add(WithColumn(Ui.Pill(row.Available ? "available" : "unsafe path", row.Available ? Palette.Ok : Palette.Bad), 2));
+        grid.Children.Add(WithColumn(Ui.Pill(row.Available ? "move to trash" : "unsafe path", row.Available ? Palette.Ok : Palette.Bad), 2));
         return grid;
     }
 
@@ -464,16 +555,7 @@ public sealed partial class MainWindow
         var tools = MakeList();
         tools.Name = "MigrationTools";
         tools.Height = 214;
-        tools.ItemsSource = new ToolChoice[]
-        {
-            new("node", "Node.js", ".nvmrc, package.json and version managers"),
-            new("deno", "Deno", ".dvmrc and version managers"),
-            new("python", "Python", ".python-version, pyproject.toml and version managers"),
-            new("jdk", "JDK", ".java-version and version managers"),
-            new("gradle", "Gradle", "wrapper distribution URL; checksum files need manual handling"),
-            new("ruby", "Ruby", ".ruby-version and version managers"),
-            new("dotnet", ".NET SDK", "global.json")
-        };
+        tools.ItemsSource = MigrationToolChoices.Create();
         tools.ItemTemplate = new FuncDataTemplate<ToolChoice>((choice, _) => new StackPanel { Spacing = 1, Children =
         {
             Ui.Text(choice?.Name, 13, bold: true, wrap: false), Ui.Dim(choice?.Detail, 11, wrap: false)
@@ -527,18 +609,16 @@ public sealed partial class MainWindow
                 if (environment.Distribution is null)
                 {
                     if (_view is null) { _status.Text = "Scan local roots before planning a migration."; return; }
-                    var projects = _view.Snapshot.Projects.Where(project => !project.Stale).ToArray();
-                    var plan = await Task.Run(() => MigrationPlanner.Plan(projects, options));
+                    var plan = await PlanLocalMigrationAsync(_view, options);
                     _migrationToken = plan.Fingerprint;
                     count = plan.Edits.Count;
-                    rows = plan.Edits.Select(edit => MakeEdit(edit.ProjectName, edit.FullPath, edit.Change, edit.Before, edit.After))
-                        .Concat(plan.Skipped.Select(MakeSkipped)).ToArray();
+                    rows = MigrationRows(plan);
                 }
                 else
                 {
                     var remote = await Task.Run(() => new WslSnapshots().MigrationPlan(environment.Distribution, options));
                     if (remote.Plan is null) { _status.Text = remote.Error ?? "Could not read the WSL plan."; return; }
-                    _migrationToken = remote.Plan.Token;
+                    _migrationToken = remote.Plan.Plan;
                     _migrationDistribution = environment.Distribution;
                     count = remote.Plan.Edits.Count;
                     rows = remote.Plan.Edits.Select(edit => MakeEdit(edit.Project, edit.Path, edit.Change, edit.Before, edit.After))
@@ -567,8 +647,7 @@ public sealed partial class MainWindow
             {
                 if (distribution is null)
                 {
-                    var result = await Task.Run(() => MigrationExecution.Apply(_store, options, token));
-                    _status.Text = (result.Error ?? $"Updated {result.Items.Count} files; rescan to refresh the index.") + " Backups: " + result.BackupDirectory;
+                    _status.Text = (await ApplyLocalMigrationAsync(options, token)).Message;
                 }
                 else
                 {
@@ -611,6 +690,24 @@ public sealed partial class MainWindow
     }
 
     private readonly TextBlock MigrationEmpty = new();
+
+    /// <summary>Plans a migration of the local index; <see cref="MigrationOptions.ProjectPaths"/> narrows it to a selection.</summary>
+    private static Task<MigrationPlan> PlanLocalMigrationAsync(MachineView view, MigrationOptions options) =>
+        Task.Run(() => MigrationPlanner.Plan(view.Snapshot.Projects, options));
+
+    /// <summary>Applies a reviewed local migration with the options it was planned with.</summary>
+    private async Task<(bool Succeeded, string Message)> ApplyLocalMigrationAsync(MigrationOptions options, string token)
+    {
+        var result = await Task.Run(() => MigrationExecution.Apply(_store, options, confirmed: true, token));
+        return result.Succeeded
+            ? (true, $"Updated {result.Items.Count} files; rescan to refresh the index." +
+                     (result.BackupDirectory is null ? "" : " Backups: " + result.BackupDirectory))
+            : (false, result.Error ?? "The migration failed.");
+    }
+
+    private static EditRow[] MigrationRows(MigrationPlan plan) =>
+        plan.Edits.Select(edit => MakeEdit(edit.ProjectName, edit.FullPath, edit.Change, edit.Before, edit.After))
+            .Concat(plan.Skipped.Select(MakeSkipped)).ToArray();
 
     private static EditRow MakeEdit(string project, string path, string change, string before, string after) =>
         new(project, path, change, before, after, false, $"{project} — {path}\n{change}\nBEFORE:\n{before}\nAFTER:\n{after}");

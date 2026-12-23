@@ -60,6 +60,31 @@ public sealed class UpdatePlannerTests
         Assert.Equal(["python", "upgrade", "3.12"], Assert.Single(Plan(null, null, Installed(ToolKind.Python, "3.12.4", "uv")).Steps).Arguments);
 
     [Fact]
+    public void PythonOrgSystemPythonShowsElevatedWingetWithOfficialInstallerFallback()
+    {
+        var step = Assert.Single(Plan(null, null, Installed(ToolKind.Python, "3.12.4", "system")).Steps);
+        Assert.True(step.Manual);
+        Assert.Null(step.FileName);
+        Assert.Contains("winget upgrade --id Python.Python.3.12 -e", step.Hint);
+        Assert.Contains("https://www.python.org/downloads/windows/", step.Hint);
+        Assert.DoesNotContain("uv python", step.Hint);
+        Assert.DoesNotContain("pyenv", step.Hint);
+    }
+
+    [Theory]
+    [InlineData("0.0.0")]
+    [InlineData("3")]
+    public void SystemPythonWithUnknownMajorMinorDoesNotGuessAWingetPackageId(string version)
+    {
+        var step = Assert.Single(Plan(null, null, Installed(ToolKind.Python, version, "system")).Steps);
+        Assert.True(step.Manual);
+        Assert.Contains("https://www.python.org/downloads/windows/", step.Hint);
+        Assert.DoesNotContain("Python.Python.", step.Hint);
+        Assert.DoesNotContain("uv python", step.Hint);
+        Assert.DoesNotContain("pyenv", step.Hint);
+    }
+
+    [Fact]
     public void RustupUpdateRunsOncePerMachine() =>
         Assert.Single(Plan(null, null,
             Installed(ToolKind.Rustc, "1.80.0", "rustup"), Installed(ToolKind.Rustc, "1.75.0", "rustup")).Steps);
@@ -127,8 +152,18 @@ public sealed class UpdatePlannerTests
     [Fact]
     public void ACommandThatIsNotInstalledIsPassedThroughSoTheFailureNamesIt()
     {
-        var (file, arguments) = InstallExecutor.Resolve("definitely-not-a-real-command-xyz", ["a", "b"]);
+        var (file, arguments) = ShimResolvingRunner.Resolve("definitely-not-a-real-command-xyz", ["a", "b"]);
         Assert.Equal("definitely-not-a-real-command-xyz", file);
         Assert.Equal(["a", "b"], arguments);
+    }
+
+    [Fact]
+    public void EachStepRecordsTheInstallsItWouldReplace()
+    {
+        var step = Assert.Single(Plan(null, null,
+            Installed(ToolKind.Node, "20.11.0", "fnm"), Installed(ToolKind.Node, "20.9.0", "fnm")).Steps);
+        Assert.Equal(2, step.Installs.Count);
+        Assert.Contains("20.11.0 at /fnm/Node/20.11.0 (manager fnm)", step.Installs);
+        Assert.Contains("20.9.0 at /fnm/Node/20.9.0 (manager fnm)", step.Installs);
     }
 }

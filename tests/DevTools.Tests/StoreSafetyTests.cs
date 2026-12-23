@@ -145,7 +145,77 @@ public sealed class StoreSafetyTests
             Assert.Equal("c", Assert.Single(changes.Added).Key);
             Assert.Equal("b", Assert.Single(changes.Removed).Key);
             Assert.Equal("a", Assert.Single(changes.Changed).Key);
+            Assert.Empty(changes.Moved);
             Assert.Equal(2, store.ScanHistory().Count);
+        }
+        finally { Directory.Delete(path, true); }
+    }
+
+    [Fact]
+    public void ScanHistoryReportsMovedProjectsSeparatelyFromAddedRemovedAndChanged()
+    {
+        var path = Path.Combine(Path.GetTempPath(), "devtools-tests", Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new SqliteStore(path);
+            store.Save(new IndexSnapshot
+            {
+                ScannedAt = DateTimeOffset.Parse("2026-01-01T10:00:00+00:00"),
+                Projects =
+                [
+                    new ProjectRecord { Key = "git:github.com/acme/api", Path = "/code/api", Name = "api", GitRemote = "github.com/acme/api" }
+                ]
+            });
+            store.Save(new IndexSnapshot
+            {
+                ScannedAt = DateTimeOffset.Parse("2026-01-02T10:00:00+00:00"),
+                Projects =
+                [
+                    new ProjectRecord { Key = "git:github.com/acme/api", Path = "/code/archive/api", Name = "api", GitRemote = "github.com/acme/api" }
+                ]
+            });
+
+            var changes = store.Changes()!;
+            var moved = Assert.Single(changes.Moved);
+            Assert.Equal("git:github.com/acme/api", moved.Key);
+            Assert.Equal("/code/api", moved.FromPath);
+            Assert.Equal("/code/archive/api", moved.ToPath);
+            Assert.Empty(changes.Added);
+            Assert.Empty(changes.Removed);
+            Assert.Empty(changes.Changed);
+        }
+        finally { Directory.Delete(path, true); }
+    }
+
+    [Fact]
+    public void ScanHistoryKeepsLegacyPathKeyProjectUnchangedWhenItMigratesToGitKey()
+    {
+        var path = Path.Combine(Path.GetTempPath(), "devtools-tests", Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new SqliteStore(path);
+            store.Save(new IndexSnapshot
+            {
+                ScannedAt = DateTimeOffset.Parse("2026-01-01T10:00:00+00:00"),
+                Projects =
+                [
+                    new ProjectRecord { Key = "/code/api", Path = "/code/api", Name = "api", GitRemote = "github.com/acme/api" }
+                ]
+            });
+            store.Save(new IndexSnapshot
+            {
+                ScannedAt = DateTimeOffset.Parse("2026-01-02T10:00:00+00:00"),
+                Projects =
+                [
+                    new ProjectRecord { Key = "git:github.com/acme/api", Path = "/code/api", Name = "api", GitRemote = "github.com/acme/api" }
+                ]
+            });
+
+            var changes = store.Changes()!;
+            Assert.Empty(changes.Added);
+            Assert.Empty(changes.Removed);
+            Assert.Empty(changes.Moved);
+            Assert.Empty(changes.Changed);
         }
         finally { Directory.Delete(path, true); }
     }
@@ -184,5 +254,17 @@ public sealed class StoreSafetyTests
             Assert.Equal(ToolchainHealth.Unverified, Assert.Single(store.Load()!.Toolchains).Health);
         }
         finally { Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public void RollbackNoteNamesEveryInstallItWouldReplace()
+    {
+        var step = new DevTools.Providers.PlannedStep { Tool = "Node.js", Version = "latest Node 20.x", Description = "update" };
+        Assert.Null(UpdateExecution.RollbackNote(step));
+
+        step.Installs.Add("20.11.0 at /fnm/Node/20.11.0 (manager fnm)");
+        var note = UpdateExecution.RollbackNote(step)!;
+        Assert.StartsWith("Before: 20.11.0 at /fnm/Node/20.11.0 (manager fnm)", note);
+        Assert.Contains("reinstall the old version", note);
     }
 }

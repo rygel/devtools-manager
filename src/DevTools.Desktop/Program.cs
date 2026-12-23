@@ -24,7 +24,18 @@ public sealed class App : Application
     public override void OnFrameworkInitializationCompleted()
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
-            desktop.MainWindow = new MainWindow();
+        {
+            var window = new MainWindow();
+            desktop.MainWindow = window;
+            if (desktop.Args?.Contains("--validate-startup", StringComparer.Ordinal) == true)
+            {
+                window.Opened += (_, _) => Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+                {
+                    Console.WriteLine("DevTools desktop window opened.");
+                    desktop.Shutdown();
+                });
+            }
+        }
         base.OnFrameworkInitializationCompleted();
     }
 }

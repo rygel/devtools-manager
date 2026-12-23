@@ -73,6 +73,7 @@ WSL distributions are not updated from the Windows app. Run `devtools update` in
 | Python via **uv** | `uv python upgrade <major.minor>` | Installs the new patch next to the old one. Virtual environments on that minor version move to the new patch. Only uv-managed CPython can be upgraded. [docs](https://docs.astral.sh/uv/concepts/python-versions/) |
 | **uv** (on PATH) | `uv self update` | Works only for the standalone installer. For a pip or package-manager install it is disabled; use that manager. [docs](https://docs.astral.sh/uv/getting-started/installation/) |
 | Python via **pyenv** | manual | `pyenv update` (the pyenv-update plugin; on pyenv-win it refreshes the version list), `pyenv install -l`, then `pyenv install <version>`. [pyenv](https://github.com/pyenv/pyenv/blob/master/README.md), [pyenv-win](https://github.com/pyenv-win/pyenv-win/blob/master/README.md) |
+| Python (system / python.org) | manual | From an elevated shell: `winget upgrade --id Python.Python.<major.minor> -e --silent --accept-package-agreements --accept-source-agreements --disable-interactivity`, or install the latest `<major.minor>.x` from [python.org](https://www.python.org/downloads/windows/). The winget id is used only when the installed major.minor is known; uv/pyenv routes are not used for unmanaged installs. [winget upgrade](https://learn.microsoft.com/en-us/windows/package-manager/winget/upgrade) |
 | Rust via **rustup** | `rustup update` | Updates the installed toolchains (stable by default) and checks for a rustup self-update. `rustup self update` updates only rustup. [docs](https://rust-lang.github.io/rustup/basics.html) |
 | Ruby via **rbenv** | manual | Update ruby-build (`brew upgrade ruby-build`, or `git -C "$(rbenv root)"/plugins/ruby-build pull`), then `rbenv install --list`, `rbenv install <version>`, `rbenv global <version>`. [ruby-build](https://github.com/rbenv/ruby-build/blob/master/README.md), [rbenv](https://github.com/rbenv/rbenv/blob/master/README.md) |
 | Terraform via **tfenv** | `tfenv install latest` | A separate install; `tfenv use <version>` changes the active one. [README](https://github.com/tfutils/tfenv/blob/master/README.md) |
@@ -105,6 +106,7 @@ These tools are discovered and shown, but the plan has no step for them. Their d
 | Free Pascal, Lazarus | fpcupdeluxe is a GUI tool and its command line is not documented | Official installers on [lazarus-ide.org](https://www.lazarus-ide.org/index.php?page=downloads) |
 | CMake, Meson, Conan | Installed through pip, pipx, or an OS installer | Conan documents `pip install conan --upgrade` ([page](https://docs.conan.io/2/installation.html)) |
 | Perl, Lua | perlbrew, plenv, luaenv and hererocks have no single documented in-place update | plenv and luaenv update with `git pull` inside their directory |
+| Erlang/OTP (system) | OTP documents install, not an in-place update command | Install a newer release from erlang.org/downloads or the OS package manager; asdf/mise installs use those managers' routes |
 
 ## OS package managers
 
@@ -115,6 +117,7 @@ A tool found on PATH is checked for an owning package manager before the tool's 
 | Homebrew | the path contains `/Cellar/<formula>/` | `brew upgrade <formula>` (runs) |
 | Scoop | the path is `…/scoop/apps/<app>/…`, or a Scoop shim whose `.shim` file points there | `scoop update <app>` (runs) |
 | Chocolatey | the path is `…/chocolatey/lib/<package>/…` | manual: `choco upgrade <package> -y` from an elevated shell |
+| winget | the resolved path is under `…/Microsoft/WinGet/Packages/<PackageId>_<Source>_<Hash>/…`, confirmed by `winget list --id <id> -e` | manual: `winget upgrade --id <id> -e --silent --accept-package-agreements --accept-source-agreements --disable-interactivity` from an elevated shell |
 | apt | `dpkg -S <path>` | manual: `sudo apt-get update && sudo apt-get install --only-upgrade -y <package>` |
 | dnf | `rpm -qf <path>` | manual: `sudo dnf upgrade -y <package>` |
 | pacman | `pacman -Qo <path>` | manual: `sudo pacman -S --noconfirm <package>` |
@@ -136,4 +139,4 @@ Which manager owns an executable can be read from the system: `dpkg -S <file>` o
 
 ## Adding a rule
 
-Rules live in `src/DevTools.Providers/Updates.cs`, in `UpdatePlanner.StepsFor`. A rule needs a command the manager's documentation gives, a form that needs no prompt, and a source to record in the table above. A manager that is a shell function, or whose documentation shows no non-interactive form, becomes a manual step. Add a test in `tests/DevTools.Tests/UpdatePlannerTests.cs` for the command it produces.
+Rules live with each manager in `src/DevTools.Providers/VersionManagers.cs` (its `Update` verb, next to its install, uninstall, reinstall and set-default commands); tools on PATH owned by a package manager are in `UpdatePlanner.SystemSteps` in `src/DevTools.Providers/Updates.cs`. A rule needs a command the manager's documentation gives, a form that needs no prompt, and a source to record in the table above. A manager that is a shell function, or whose documentation shows no non-interactive form, becomes a manual step. Add a test in `tests/DevTools.Tests/UpdatePlannerTests.cs` for the command it produces.

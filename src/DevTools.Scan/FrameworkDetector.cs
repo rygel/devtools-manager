@@ -3,6 +3,7 @@ using System.Text.RegularExpressions;
 using System.Xml;
 using System.Xml.Linq;
 using DevTools.Core.Model;
+using DevTools.Scan.Parsers;
 
 namespace DevTools.Scan;
 
@@ -196,7 +197,11 @@ public static class FrameworkDetector
 
     private static void ReadGradle(ProjectContext context, List<Hit> hits)
     {
-        foreach (var file in new[] { "build.gradle.kts", "build.gradle" })
+        var buildFiles = new[] { "build.gradle.kts", "build.gradle" };
+        var hasBuild = buildFiles.Any(file => context.Fs.FileExists(file));
+        GradleCatalogSet? catalogs = hasBuild ? GradleCatalogSet.Load(context) : null;
+
+        foreach (var file in buildFiles)
         {
             if (!context.Fs.FileExists(file)) continue;
             var text = context.Read(file);
@@ -217,7 +222,109 @@ public static class FrameworkDetector
                         hits.Add(new Hit(id, NullIfBlank(match.Groups[3].Value), file, i + 1, match.Groups[1].Value + ":" + match.Groups[2].Value));
                 }
             }
+            if (catalogs is not null)
+                ReadGradleCatalogReferences(context, file, text, catalogs, hits);
         }
+    }
+
+    private static void ReadGradleCatalogReferences(ProjectContext context, string buildFile, string text,
+        GradleCatalogSet catalogs, List<Hit> hits)
+    {
+        var namespacePattern = GradleCatalogSyntax.NamespaceAlternation(catalogs.Namespaces);
+        var aliasRegex = GradleCatalogSyntax.Rx($@"\balias\s*\(?\s*(?<ns>{namespacePattern})\s*\.plugins\.(?<alias>[A-Za-z0-9_.-]+)");
+        var referenceRegex = GradleCatalogSyntax.Rx(
+            $@"\b(?<ns>{namespacePattern})\.(?<path>[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)");
+        var seenPlugins = new HashSet<string>(StringComparer.Ordinal);
+        var seenLibraries = new HashSet<string>(StringComparer.Ordinal);
+        var warned = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var line in text.Split('\n'))
+        {
+            if (GradleCatalogSyntax.IsCommentLine(line)) continue;
+
+            foreach (Match match in aliasRegex.Matches(line))
+            {
+                var ns = match.Groups["ns"].Value;
+                var alias = GradleCatalogSyntax.CleanAlias(match.Groups["alias"].Value);
+                if (!seenPlugins.Add(ns + "|" + alias)) continue;
+                if (!catalogs.HasCatalog(ns)) continue;
+
+                var entry = catalogs.FindPlugin(ns, alias);
+                if (entry is null || entry.Id is null) continue;
+                if (MapGradlePlugin(entry.Id) is not { } frameworkId) continue;
+
+                var (version, file, lineNumber) = ResolveCatalogFrameworkVersion(
+                    context, ns, entry.SourceFile, entry.Line, entry.Version, catalogs, warned,
+                    $"Gradle framework plugin alias {alias}");
+                hits.Add(new Hit(frameworkId, version, file, lineNumber, "plugin " + alias));
+            }
+
+            foreach (Match match in referenceRegex.Matches(line))
+            {
+                var ns = match.Groups["ns"].Value;
+                var path = GradleCatalogSyntax.CleanAlias(match.Groups["path"].Value);
+                if (path.Length == 0) continue;
+                if (path == "plugins" || path.StartsWith("plugins.", StringComparison.Ordinal) ||
+                    path == "versions" || path.StartsWith("versions.", StringComparison.Ordinal))
+                    continue;
+
+                if (path == "bundles" || path.StartsWith("bundles.", StringComparison.Ordinal))
+                {
+                    var bundleAlias = path.Length > "bundles.".Length ? path["bundles.".Length..] : "";
+                    if (bundleAlias.Length == 0 || !catalogs.HasCatalog(ns)) continue;
+                    var bundle = catalogs.FindBundle(ns, bundleAlias);
+                    if (bundle is null || bundle.Problem is not null) continue;
+                    foreach (var member in bundle.Libraries)
+                    {
+                        if (!seenLibraries.Add(ns + "|" + member)) continue;
+                        var library = catalogs.FindLibrary(ns, member);
+                        if (library is not null)
+                            AddGradleCatalogLibraryHit(context, ns, member, library, catalogs, hits, warned);
+                    }
+                    continue;
+                }
+
+                var alias = path;
+                if (!seenLibraries.Add(ns + "|" + alias)) continue;
+                if (!catalogs.HasCatalog(ns)) continue;
+                var direct = catalogs.FindLibrary(ns, alias);
+                if (direct is not null)
+                    AddGradleCatalogLibraryHit(context, ns, alias, direct, catalogs, hits, warned);
+            }
+        }
+    }
+
+    private static void AddGradleCatalogLibraryHit(ProjectContext context, string ns, string alias,
+        GradleCatalogLibrary library, GradleCatalogSet catalogs, List<Hit> hits, HashSet<string> warned)
+    {
+        if (library.Group is null || library.Name is null) return;
+        if (MapMaven(library.Group, library.Name) is not { } frameworkId) return;
+
+        var (version, file, lineNumber) = ResolveCatalogFrameworkVersion(
+            context, ns, library.SourceFile, library.Line, library.Version, catalogs, warned,
+            $"Gradle framework library alias {alias}");
+        hits.Add(new Hit(frameworkId, version, file, lineNumber, library.Group + ":" + library.Name));
+    }
+
+    private static (string? Version, string File, int? Line) ResolveCatalogFrameworkVersion(
+        ProjectContext context, string ns, string sourceFile, int entryLine, GradleVersionSpec spec,
+        GradleCatalogSet catalogs, HashSet<string> warned, string subject)
+    {
+        if (!spec.Declared) return (null, sourceFile, entryLine);
+
+        var resolution = catalogs.ResolveVersion(ns, sourceFile, spec);
+        if (resolution.IsResolved)
+            return (resolution.Value, resolution.FilePath ?? sourceFile, resolution.Line ?? entryLine);
+
+        if (resolution.Problem is not null)
+        {
+            var message = $"Could not resolve version for {subject}." + resolution.DescribeProblem();
+            var file = resolution.FilePath ?? sourceFile;
+            var line = resolution.Line ?? entryLine;
+            if (warned.Add(message + "|" + file + "|" + line))
+                context.Warn("catalog-version-unresolved", message, file, line);
+        }
+        return (null, sourceFile, entryLine);
     }
 
     // ───────────────────────── .NET ─────────────────────────

@@ -7,7 +7,7 @@ using DevTools.Store;
 
 namespace DevTools.Cli;
 
-internal static class Commands
+internal static partial class Commands
 {
     private static SqliteStore Store() => new(PlatformPaths.ApplicationData);
 
@@ -25,7 +25,7 @@ internal static class Commands
     {
         if (args.Value("load") is { } distribution)
         {
-            if (!OperatingSystem.IsWindows()) return Usage("Loading WSL indexes requires Windows.");
+            if (!OperatingSystem.IsWindows()) return Usage(args, "Loading WSL indexes requires Windows.");
             var service = new WslSnapshots();
             if (args.Value("cleanup-plan") is { } cleanupProject)
             {
@@ -39,8 +39,8 @@ internal static class Commands
                 var artifact = args.Value("artifact");
                 var token = args.Value("plan");
                 if (!args.Has("yes") || artifact is null || token is null || !ArtifactCleanup.IsKnownName(artifact))
-                    return Usage("--cleanup requires --artifact NAME --plan TOKEN --yes");
-                var target = new WslCleanupTarget(cleanupPath.TrimEnd('/') + "/" + artifact, null, token, true);
+                    return Usage(args, "--cleanup requires --artifact NAME --plan TOKEN --yes");
+                var target = new CliCleanupTarget("", cleanupPath.TrimEnd('/') + "/" + artifact, null, token, true);
                 var (success, message) = service.Cleanup(distribution, cleanupPath, target);
                 if (!success) { Console.Error.WriteLine(message); return 1; }
                 Out.Line(message);
@@ -48,10 +48,10 @@ internal static class Commands
             }
             if (args.Has("scan"))
             {
-                if (!args.Has("yes")) return Usage("Add --yes to rescan the selected WSL distribution's configured roots.");
+                if (!args.Has("yes")) return Usage(args, "Add --yes to rescan the selected WSL distribution's configured roots.");
                 var (current, currentError) = service.Load(distribution);
                 if (current is null) { Console.Error.WriteLine(currentError); return 1; }
-                if (current.ConfiguredRoots.Count == 0) return Usage("No WSL roots are configured; add them inside the distribution first.");
+                if (current.ConfiguredRoots.Count == 0) return Usage(args, "No WSL roots are configured; add them inside the distribution first.");
                 var (succeeded, message) = service.Scan(distribution, args.Has("measure"), args.Has("no-probe"));
                 if (!succeeded) { Console.Error.WriteLine(message); return 1; }
             }
@@ -77,63 +77,23 @@ internal static class Commands
 
     public static async Task<int> Scan(Args args)
     {
-        var store = Store();
-        using var scanLock = store.TryAcquireScanLock();
-        if (scanLock is null)
-        {
-            Out.Line(Out.RedText("Another scan is already using this index."));
-            return 2;
-        }
-        var config = store.LoadConfig();
-        var previous = store.Load();
-
-        var roots = args.Positional.Count > 0
-            ? args.Positional.Select(PlatformPaths.Expand).ToList()
-            : config.Roots.ToList();
-
-        if (roots.Count == 0)
-        {
-            roots = StoreConfig.WithDefaults().Roots.ToList();
-            if (roots.Count == 0)
-            {
-                Out.Line(Out.RedText("No scan roots configured."));
-                Out.Line("Add one:  " + Out.BoldText("devtools roots add C:\\Develop"));
-                return 2;
-            }
-        }
-
-        var request = new ScanRequest
-        {
-            Roots = roots,
-            MaxDepth = args.GetNumber("depth", config.MaxDepth),
-            IncludeInventory = !args.Has("no-inventory"),
-            AllowProbing = !args.Has("no-probe"),
-            MeasureSizes = args.Has("measure"),
-            MeasureToolchains = args.Has("measure"),
-            Excludes = config.Excludes,
-            FollowSymlinks = args.Has("follow-symlinks")
-        };
-
+        var scan = new IndexScan(Store());
+        var options = ScanOptions(args);
         if (!args.Json)
         {
+            var planned = scan.Roots(options);
             Out.Line();
-            Out.Line("  " + Out.DimText("roots") + "  " + string.Join(", ", roots));
+            Out.Line("  " + Out.DimText("roots") + "  " + string.Join(", ", planned));
             Out.Line("  " + Out.DimText("mode") + "   walk · inventory " +
-                     (request.IncludeInventory ? "on" : "off") +
-                     (request.MeasureSizes ? " · measuring sizes" : ""));
+                     (options.IncludeInventory ? "on" : "off") +
+                     (options.Measure == true ? " · measuring sizes" : ""));
             Out.Line();
         }
 
         var stopwatch = Stopwatch.StartNew();
-        var snapshot = await new ScanService().ScanAsync(request, previous);
+        var result = await scan.RunAsync(options);
         stopwatch.Stop();
-
-        store.Save(snapshot);
-
-        config.Roots = roots;
-        config.Initialised = true;
-        config.MaxDepth = request.MaxDepth;
-        store.SaveConfig(config);
+        if (result.Snapshot is not { } snapshot) return Refuse(args, result.Error ?? IndexScan.NoRoots);
 
         var view = MachineView.Build(snapshot);
 
@@ -143,6 +103,7 @@ internal static class Commands
             {
                 scannedAt = snapshot.ScannedAt,
                 roots = snapshot.Roots,
+                coverage = snapshot.RootCoverage,
                 stats = snapshot.Stats,
                 projects = snapshot.Projects.Count,
                 active = view.Stats.ActiveProjects,
@@ -153,6 +114,13 @@ internal static class Commands
                 missing = view.Stats.Missing.Select(m => new { tool = ToolKinds.Display(m.Tool), m.Constraint, projects = m.Projects.Count })
             });
             return 0;
+        }
+
+        foreach (var root in snapshot.RootCoverage)
+        {
+            Out.Line($"  {root.Status}: {root.Root}");
+            foreach (var path in root.UnavailablePaths.Where(path => path != root.Root))
+                Out.Line($"    unreadable: {path}");
         }
 
         var stats = snapshot.Stats;
@@ -166,6 +134,10 @@ internal static class Commands
             Out.Line("  " + Out.DimText("skipped") + "   " + stats.Errors + " unreadable");
         if (stats.Partial)
             Out.Line(Out.YellowText("  incomplete scan — previous records for unavailable paths were retained as stale"));
+        foreach (var diagnostic in snapshot.Diagnostics.Where(d => d.Code.StartsWith("plugin-", StringComparison.Ordinal)))
+            Out.Line(Out.YellowText("  plugin: ") + diagnostic.Message +
+                     (diagnostic.FilePath is null ? "" : Out.DimText("  (" + diagnostic.FilePath +
+                         (diagnostic.Line is > 0 ? ":" + diagnostic.Line : "") + ")")));
 
         Out.Line();
         Out.Line("  " + Out.BoldText(stats.ProjectsFound + " projects") +
@@ -199,12 +171,100 @@ internal static class Commands
         return 0;
     }
 
+    // ---------------------------------------------------------------- watch
+
+    public static async Task<int> Watch(Args args)
+    {
+        var store = Store();
+        var scan = new IndexScan(store);
+        var options = ScanOptions(args);
+        var roots = scan.Roots(options).ToList();
+        if (roots.Count == 0) return Refuse(args, IndexScan.NoRoots);
+
+        var pathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        var missing = roots.Where(root => !Directory.Exists(root)).Distinct(pathComparer).ToList();
+        if (missing.Count > 0)
+        {
+            Out.Line(Out.RedText("watch root does not exist: ") + string.Join(", ", missing));
+            return 2;
+        }
+
+        var config = store.LoadConfig();
+        using var watcher = new RootWatcher(new RootWatcherOptions
+        {
+            Roots = roots,
+            Excludes = config.Excludes,
+            Debounce = RootWatcherOptions.DefaultDebounce
+        });
+        using var stop = new CancellationTokenSource();
+        ConsoleCancelEventHandler cancelHandler = (_, e) =>
+        {
+            e.Cancel = true;
+            stop.Cancel();
+        };
+        Console.CancelKeyPress += cancelHandler;
+
+        Out.Line();
+        Out.Line("  " + Out.DimText("watching") + "  " + string.Join(", ", roots) + "  (foreground - Ctrl+C to stop)");
+        Out.Line("  " + Out.DimText("debounce") + "  " + (int)RootWatcherOptions.DefaultDebounce.TotalMilliseconds + " ms  -  opt-in marker watch");
+        Out.Line();
+
+        try
+        {
+            await watcher.RunAsync(async (batch, token) =>
+            {
+                if (batch.FullRescanRequired)
+                    Out.Line("  " + Out.YellowText("watcher: ") + (batch.Reason ?? "missed-event risk") + " - running a full rescan");
+                else
+                    Out.Line("  " + Out.DimText("changed: ") + batch.Paths.Count + " marker path" + (batch.Paths.Count == 1 ? "" : "s"));
+
+                // Each rescan takes the index lock only while it runs, so reviewed commands can apply between rescans.
+                var started = Stopwatch.StartNew();
+                var result = await scan.RunAsync(options with { Roots = roots, CancellationToken = token });
+                started.Stop();
+                if (result.Snapshot is not { } snapshot)
+                {
+                    Out.Line("  " + Out.YellowText("rescan skipped: ") + result.Error);
+                    Out.Line();
+                    return;
+                }
+
+                var view = MachineView.Build(snapshot);
+                Out.Line("  " + Out.DimText("rescanned") + " in " + FormatDuration(started.Elapsed) + "  -  " +
+                         Out.BoldText(snapshot.Stats.ProjectsFound + " projects") +
+                         " (" + view.Stats.ActiveProjects + " active, " +
+                         view.Stats.ProjectsWithProblems + " with problems)" +
+                         (snapshot.Stats.Partial ? "  " + Out.YellowText("incomplete") : ""));
+                Out.Line();
+            }, stop.Token);
+        }
+        finally
+        {
+            Console.CancelKeyPress -= cancelHandler;
+        }
+
+        Out.Line("  watcher stopped");
+        return 0;
+    }
+
+    /// <summary>Scan flags as one run's overrides; anything not given comes from the stored configuration.</summary>
+    private static IndexScanOptions ScanOptions(Args args) => new()
+    {
+        Roots = args.Positional.Count > 0 ? args.Positional : null,
+        RetryRoot = args.Value("retry-root"),
+        MaxDepth = args.Value("depth") is { } depth && int.TryParse(depth, out var parsed) ? parsed : null,
+        FollowSymlinks = args.Has("follow-symlinks") ? true : null,
+        Measure = args.Has("measure") ? true : null,
+        IncludeInventory = !args.Has("no-inventory"),
+        AllowProbing = !args.Has("no-probe")
+    };
+
     // ---------------------------------------------------------------- list
 
     public static int List(Args args)
     {
         var snapshot = Store().Load();
-        if (snapshot is null) return RequireScan();
+        if (snapshot is null) return RequireScan(args);
 
         var view = MachineView.Build(snapshot);
         IEnumerable<ProjectView> projects = view.Projects;
@@ -222,6 +282,12 @@ internal static class Commands
             projects = projects.Where(p => p.Project.Frameworks.Any(f =>
                 string.Equals(f.Id, frameworkText, StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(f.Name, frameworkText, StringComparison.OrdinalIgnoreCase)));
+
+        if (args.Value("tag") is { } tagText)
+        {
+            var tag = tagText.Trim();
+            projects = projects.Where(p => p.Project.Tags.Any(t => string.Equals(t, tag, StringComparison.OrdinalIgnoreCase)));
+        }
 
         projects = args.Value("status") switch
         {
@@ -251,6 +317,9 @@ internal static class Commands
                 incomplete = p.Project.Incomplete,
                 confidence = Math.Round(p.Project.Confidence, 2),
                 lastActivity = p.Project.LastActivityAt,
+                tags = p.Project.Tags,
+                note = p.Project.Note,
+                overrides = p.Project.ToolOverrides,
                 frameworks = FrameworkJson(p.Project),
                 tools = p.Resolution.Tools.Select(t => new
                 {
@@ -297,10 +366,10 @@ internal static class Commands
 
     public static int Show(Args args)
     {
-        if (args.Positional.Count == 0) return Usage("devtools show <path|name>");
+        if (args.Positional.Count == 0) return Usage(args, "devtools show <path|name>");
 
         var snapshot = Store().Load();
-        if (snapshot is null) return RequireScan();
+        if (snapshot is null) return RequireScan(args);
 
         var view = MachineView.Build(snapshot);
         var project = FindProject(view, args.Positional[0]);
@@ -324,6 +393,7 @@ internal static class Commands
                     required = t.ConstraintDisplay,
                     status = t.Status,
                     installed = t.Toolchain?.Version,
+                    selected = EffectiveToolchainProbe.DescribeSelection(t.Tool, project.Project.Path),
                     nearest = t.Nearest?.Version,
                     detail = t.Detail,
                     provenance = t.Requirement?.Provenance,
@@ -346,6 +416,13 @@ internal static class Commands
         Out.Line("  " + Out.DimText("last") + "    " + Format.Relative(record.LastActivityAt) +
                  (record.SizeBytes is not null ? "   " + HumanBytes.Format(record.SizeBytes) +
                      (record.ArtifactBytes is > 0 ? Out.DimText(" (" + HumanBytes.Format(record.ArtifactBytes) + " artifacts)") : "") : ""));
+        if (record.Tags.Count > 0)
+            Out.Line("  " + Out.DimText("tags") + "    " + string.Join(", ", record.Tags));
+        if (record.Note is not null)
+            Out.Line("  " + Out.DimText("note") + "    " + record.Note);
+        if (record.ToolOverrides.Count > 0)
+            Out.Line("  " + Out.DimText("override") + " " + string.Join(", ", record.ToolOverrides
+                .OrderBy(pair => pair.Key).Select(pair => ToolKinds.Display(pair.Key) + " " + pair.Value)));
         Out.Line();
 
         if (project.Resolution.Tools.Count == 0)
@@ -377,6 +454,7 @@ internal static class Commands
                      Truncate(tool.ConstraintDisplay, 16).PadRight(18) +
                      Truncate(tool.Requirement?.Provenance.Describe() ?? "", 36).PadRight(38) +
                      status);
+            Out.Line("    Selected: " + EffectiveToolchainProbe.DescribeSelection(tool.Tool, record.Path));
         }
 
         PrintFrameworks(record);
@@ -428,9 +506,9 @@ internal static class Commands
     public static int Frameworks(Args args)
     {
         var snapshot = Store().Load();
-        if (snapshot is null) return RequireScan();
+        if (snapshot is null) return RequireScan(args);
         var groups = snapshot.Projects
-            .Where(p => p.State == ProjectState.Active && !p.Stale)
+            .Where(p => p.IsCurrent)
             .SelectMany(p => p.Frameworks.Select(f => (Project: p, Framework: f)))
             .GroupBy(x => x.Framework.Id)
             .Select(g => (Id: g.Key, First: g.First().Framework, Projects: g.Select(x => x.Project.DisplayName).Distinct().Count(),
@@ -493,7 +571,7 @@ internal static class Commands
     public static int Doctor(Args args)
     {
         var snapshot = Store().Load();
-        if (snapshot is null) return RequireScan();
+        if (snapshot is null) return RequireScan(args);
 
         var view = MachineView.Build(snapshot);
 
@@ -514,7 +592,7 @@ internal static class Commands
                     required = m.Constraint,
                     projects = m.Projects
                 }),
-                conflicts = view.Conflicts.Select(c => new { c.Tool, c.VersionA, c.VersionB, c.ProjectA, c.ProjectB }),
+                conflicts = view.Conflicts.Select(c => new { c.Tool, c.VersionA, c.VersionB, c.ProjectA, c.ProjectB, c.ManagerCanHoldBoth }),
                 problems = view.Projects.Where(p => p.HasProblems).Select(p => new
                 {
                     name = p.Project.DisplayName,
@@ -556,7 +634,7 @@ internal static class Commands
         if (view.Conflicts.Count > 0)
         {
             Out.Line();
-            Out.Line("  " + Out.BoldText("conflicting pins"));
+            Out.Line("  " + Out.BoldText("version differences"));
             foreach (var conflict in view.Conflicts.Take(10))
                 Out.Line("    " + Out.YellowText("⚠") + " " + conflict.Describe());
         }
@@ -587,7 +665,7 @@ internal static class Commands
     public static int Toolchains(Args args)
     {
         var snapshot = Store().Load();
-        if (snapshot is null) return RequireScan();
+        if (snapshot is null) return RequireScan(args);
 
         var view = MachineView.Build(snapshot);
         var usedPaths = view.Projects
@@ -672,7 +750,9 @@ internal static class Commands
                 previousScanAt = changes.PreviousScanAt,
                 added = changes.Added,
                 removed = changes.Removed,
-                changed = changes.Changed
+                moved = changes.Moved,
+                changed = changes.Changed,
+                environmentChanges = changes.EnvironmentChanges
             });
             return 0;
         }
@@ -684,14 +764,16 @@ internal static class Commands
         }
 
         Out.Line($"Changes from {changes.PreviousScanAt.Value.ToLocalTime():yyyy-MM-dd HH:mm} to {changes.CurrentScanAt.ToLocalTime():yyyy-MM-dd HH:mm}");
-        if (changes.Added.Count + changes.Removed.Count + changes.Changed.Count == 0)
+        foreach (var change in changes.EnvironmentChanges) Out.Line("  " + change);
+        if (changes.Added.Count + changes.Removed.Count + changes.Moved.Count + changes.Changed.Count == 0)
         {
-            Out.Line(Out.DimText("  no projects were added, removed or changed"));
+            Out.Line(Out.DimText("  no projects were added, removed, moved or changed"));
             return 0;
         }
 
         foreach (var project in changes.Added) Out.Line("  " + Out.GreenText("added    ") + project.Name + "  " + Format.Path(project.Path));
         foreach (var project in changes.Removed) Out.Line("  " + Out.RedText("removed  ") + project.Name + "  " + Format.Path(project.Path));
+        foreach (var move in changes.Moved) Out.Line("  " + Out.CyanText("moved    ") + move.Name + "  " + Format.Path(move.FromPath) + " -> " + Format.Path(move.ToPath));
         foreach (var project in changes.Changed) Out.Line("  " + Out.YellowText("changed  ") + project.Name + "  " + Format.Path(project.Path));
         return 0;
     }
@@ -703,7 +785,7 @@ internal static class Commands
     /// </summary>
     public static int Audit(Args args)
     {
-        if (args.Positional.Count != 1) return Usage("devtools audit <project-path> [--json] [--strict]");
+        if (args.Positional.Count != 1) return Usage(args, "devtools audit <project-path> [--json] [--strict]");
 
         var directory = Path.GetFullPath(args.Positional[0]);
         if (!Directory.Exists(directory)) { Console.Error.WriteLine("No such directory: " + directory); return 1; }
@@ -712,7 +794,7 @@ internal static class Commands
         foreach (var error in read.Errors) Console.Error.WriteLine(Out.RedText("audit: ") + error);
         if (read.Dependencies.Count == 0)
         {
-            Console.Error.WriteLine("No package-lock.json or Cargo.lock with resolved packages in " + directory +
+            Console.Error.WriteLine("No supported lockfile (package-lock.json, pnpm-lock.yaml, yarn.lock, Cargo.lock, uv.lock, poetry.lock, Pipfile.lock, Gemfile.lock, composer.lock or packages.lock.json) with resolved packages in " + directory +
                 ". Only locked versions are checked, because a manifest range does not say what is installed.");
             return read.Errors.Count > 0 ? 2 : 1;
         }
@@ -769,7 +851,7 @@ internal static class Commands
     {
         var store = Store();
         var snapshot = store.Load();
-        if (snapshot is null) return RequireScan();
+        if (snapshot is null) return RequireScan(args);
 
         var service = new EndOfLifeService(store.Root);
         if (args.Has("refresh"))
@@ -807,7 +889,8 @@ internal static class Commands
                 row.Toolchain.Path,
                 state = row.Result.State.ToString().ToLowerInvariant(),
                 cycle = row.Result.Cycle,
-                endDate = row.Result.EndDate?.ToString("yyyy-MM-dd")
+                endDate = row.Result.EndDate?.ToString("yyyy-MM-dd"),
+                releaseNotesUrl = row.Result.ReleaseNotesUrl
             }));
             return 0;
         }
@@ -822,7 +905,7 @@ internal static class Commands
                 EolState.Supported => Out.GreenText("supported"),
                 _ => Out.DimText("unknown")
             };
-            table.Add(ToolKinds.Display(toolchain.Tool).PadRight(8), toolchain.Version.PadRight(14), state, Out.DimText(result.Describe()));
+            table.Add(ToolKinds.Display(toolchain.Tool).PadRight(8), toolchain.Version.PadRight(14), state, Out.DimText(result.DescribeWithReleaseNotes()));
         }
 
         table.Write();
@@ -838,11 +921,111 @@ internal static class Commands
     /// Which installed toolchains have a newer release, from the same endoflife.date cache `eol` uses.
     /// Reading uses only the local cache; --refresh is the one thing that contacts the network.
     /// </summary>
+    /// <summary>Active projects that use a toolchain which is outdated or whose release line has ended.</summary>
+    /// <summary>Patch status of the installed .NET SDKs, from <c>dotnet sdk check</c>. endoflife.date lists runtimes, not SDKs.</summary>
+    private static int OutdatedSdks(Args args)
+    {
+        var dotnet = PathSolver.Which("dotnet");
+        if (dotnet is null)
+        {
+            Console.Error.WriteLine("dotnet was not found on this process's PATH.");
+            return 1;
+        }
+
+        var (entries, error) = DotNetSdkCheck.Run(ProcessRunner.Shared, dotnet);
+        if (entries is null)
+        {
+            Console.Error.WriteLine("dotnet sdk check failed: " + error);
+            return 1;
+        }
+
+        if (args.Json)
+        {
+            JsonOut.Write(entries.Select(entry => new
+            {
+                version = entry.Version,
+                status = entry.Status,
+                latestPatch = entry.LatestPatch,
+                releaseNotesUrl = ReleaseNotes.For(ToolKind.DotNetSdk)
+            }));
+            return 0;
+        }
+
+        var table = new Table("VERSION", "STATUS");
+        foreach (var entry in entries)
+        {
+            var status = entry.PatchAvailable ? Out.YellowText(entry.Status)
+                : entry.Status == "Up to date." ? Out.GreenText(entry.Status)
+                : Out.RedText(entry.Status);
+            table.Add(entry.Version.PadRight(14), status);
+        }
+
+        table.Write();
+        var patches = entries.Count(entry => entry.PatchAvailable);
+        Out.Line();
+        Out.Line(Out.DimText($"{patches} of {entries.Count} SDK{(entries.Count == 1 ? "" : "s")} have a newer patch  ·  from `dotnet sdk check`"));
+        if (ReleaseNotes.For(ToolKind.DotNetSdk) is { } sdkNotes) Out.Line(Out.DimText("  release notes  " + sdkNotes));
+        return 0;
+    }
+
+    private static int OutdatedByProject(IndexSnapshot snapshot, IReadOnlyDictionary<DevTools.Core.Model.ToolKind, IReadOnlyList<DevTools.Providers.EolCycle>> data, Args args)
+    {
+        var today = DateOnly.FromDateTime(DateTime.Now);
+        var rows = MachineView.Build(snapshot).Projects
+            .Where(view => view.Project.State == ProjectState.Active)
+            .SelectMany(view => view.Resolution.Tools
+                .Where(tool => tool.Toolchain is not null && OutdatedSummary.NeedsAttention(tool.Toolchain, data, today))
+                .Select(tool => (Project: view.Project, Toolchain: tool.Toolchain!)))
+            .OrderBy(row => row.Project.DisplayName, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(row => (int)row.Toolchain.Tool)
+            .ToList();
+
+        if (args.Json)
+        {
+            JsonOut.Write(rows.Select(row =>
+            {
+                var freshness = FreshnessAssessor.Assess(data, row.Toolchain);
+                return new
+                {
+                    project = row.Project.DisplayName,
+                    path = row.Project.Path,
+                    tool = ToolKinds.Display(row.Toolchain.Tool),
+                    row.Toolchain.Version,
+                    freshness = freshness.Describe(),
+                    endOfLife = EndOfLifeAssessor.Assess(data, row.Toolchain, today).Describe(),
+                    releaseNotesUrl = freshness.ReleaseNotesUrl
+                };
+            }));
+            return 0;
+        }
+
+        if (rows.Count == 0)
+        {
+            Out.Line("No active project uses an outdated or end-of-life toolchain.");
+            return 0;
+        }
+
+        var table = new Table("PROJECT", "TOOL", "VERSION", "DETAIL");
+        foreach (var (project, toolchain) in rows)
+        {
+            var freshness = FreshnessAssessor.Assess(data, toolchain);
+            var eol = EndOfLifeAssessor.Assess(data, toolchain, today);
+            var detail = string.Join("; ", new[] { freshness.State == FreshnessState.Outdated ? freshness.DescribeWithReleaseNotes() : null,
+                eol.State == EolState.Ended ? eol.DescribeWithReleaseNotes() : null }.OfType<string>());
+            table.Add(project.DisplayName.PadRight(20), ToolKinds.Display(toolchain.Tool).PadRight(8), toolchain.Version.PadRight(14), Out.DimText(detail));
+        }
+
+        table.Write();
+        Out.Line();
+        Out.Line(Out.DimText($"{rows.Count} project use{(rows.Count == 1 ? "s" : "")} an outdated or end-of-life toolchain  ·  data from endoflife.date, cached locally"));
+        return 0;
+    }
+
     public static int Outdated(Args args)
     {
         var store = Store();
         var snapshot = store.Load();
-        if (snapshot is null) return RequireScan();
+        if (snapshot is null) return RequireScan(args);
 
         var service = new EndOfLifeService(store.Root);
         if (args.Has("refresh"))
@@ -854,12 +1037,16 @@ internal static class Commands
             if (!args.Json) Out.Line(Out.DimText($"  fetched {refresh.Fetched}, failed {refresh.Errors.Count}"));
         }
 
+        if (args.Has("sdk")) return OutdatedSdks(args);
+
         var data = service.Load();
         if (data.Count == 0)
         {
             Console.Error.WriteLine("No release data is cached. Run `devtools outdated --refresh` (this contacts endoflife.date).");
             return 1;
         }
+
+        if (args.Has("projects")) return OutdatedByProject(snapshot, data, args);
 
         var rows = snapshot.Toolchains
             .Where(t => t.Health == ToolchainHealth.Ok && !t.Stale && FreshnessAssessor.CanCompare(t.Tool)
@@ -879,7 +1066,8 @@ internal static class Commands
                 state = row.Result.State.ToString().ToLowerInvariant(),
                 line = row.Result.Line,
                 latestInLine = row.Result.LatestInLine,
-                newestLine = row.Result.NewestLine
+                newestLine = row.Result.NewestLine,
+                releaseNotesUrl = row.Result.ReleaseNotesUrl
             }));
             return 0;
         }
@@ -893,7 +1081,7 @@ internal static class Commands
                 FreshnessState.UpToDate => Out.GreenText("current"),
                 _ => Out.DimText("unknown")
             };
-            table.Add(ToolKinds.Display(toolchain.Tool).PadRight(8), toolchain.Version.PadRight(14), state, Out.DimText(result.Describe()));
+            table.Add(ToolKinds.Display(toolchain.Tool).PadRight(8), toolchain.Version.PadRight(14), state, Out.DimText(result.DescribeWithReleaseNotes()));
         }
 
         table.Write();
@@ -910,51 +1098,50 @@ internal static class Commands
     public static int ProbeEffective(Args args)
     {
         if (args.Positional.Count != 2 || !ToolKinds.TryParse(args.Positional[1], out var tool))
-            return Usage("devtools probe-effective <project-path> <tool> [--yes]");
+            return Usage(args, "devtools probe-effective <project-path> <tool> [--yes]");
         var command = EffectiveToolchainProbe.Command(tool);
-        if (command is null) return Usage("This tool does not support effective-version probing.");
+        if (command is null) return Usage(args, "This tool does not support effective-version probing.");
         var store = Store();
         using var operationLock = store.TryAcquireScanLock();
-        if (operationLock is null) return Usage("Another operation is using this index.");
+        if (operationLock is null) return Usage(args, "Another operation is using this index.");
         var snapshot = store.Load();
-        if (snapshot is null) return RequireScan();
+        if (snapshot is null) return RequireScan(args);
         var path = Path.GetFullPath(PlatformPaths.Expand(args.Positional[0]));
         var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        var project = snapshot.Projects.FirstOrDefault(p => !p.Stale && p.State == ProjectState.Active &&
+        var project = snapshot.Projects.FirstOrDefault(p => p.IsCurrent &&
             string.Equals(Path.TrimEndingDirectorySeparator(p.Path), Path.TrimEndingDirectorySeparator(path), comparison));
-        if (project is null) return Usage("No current indexed project at that path.");
+        if (project is null) return Usage(args, "No current indexed project at that path.");
         var executable = PathSolver.Which(command.Value.Command);
-        if (executable is null) return Usage("The executable was not found on this process's PATH.");
+        if (executable is null) return Usage(args, "The executable was not found on this process's PATH.");
         Out.Line("  " + executable + " " + command.Value.Argument + "  in " + project.Path);
         Out.Line("  Uses the DevTools process environment; interactive shell initialization is not run.");
         if (!args.Has("yes")) { Out.Line("  Dry run. Repeat with --yes to run the version probe."); return 0; }
         if (!store.AppendAudit(new AuditEntry { Action = "probe-effective", Target = project.Path,
                 Detail = executable, Outcome = "started" }))
-            return Usage("Audit log unavailable; the executable was not started.");
+            return Usage(args, "Audit log unavailable; the executable was not started.");
         var (version, error) = EffectiveToolchainProbe.Run(tool, executable, project.Path);
         if (!store.AppendAudit(new AuditEntry { Action = "probe-effective", Target = project.Path,
                 Detail = error ?? version, Outcome = version is null ? "failed" : "ok" }))
-            return Usage("The probe ran, but its result could not be recorded.");
+            return Usage(args, "The probe ran, but its result could not be recorded.");
         if (version is null) { Out.Line(Out.RedText("Probe failed: ") + error); return 1; }
-        var requirements = project.Requirements.Where(r => r.Tool == tool).ToList();
-        if (requirements.Count == 0) { Out.Line($"  effective {ToolKinds.Display(tool)}: {version}; no declaration found"); return 0; }
         var effective = new Toolchain { Tool = tool, Version = version, Path = executable, Health = ToolchainHealth.Ok };
-        var result = new ResolutionEngine([effective]).ResolveTool(tool, requirements);
+        var result = new ResolutionEngine([effective]).Resolve(project).Tools.FirstOrDefault(t => t.Tool == tool);
+        if (result is null) { Out.Line($"  effective {ToolKinds.Display(tool)}: {version}; no declaration found"); return 0; }
         Out.Line($"  process-selected: {version}  ·  declared: {result.ConstraintDisplay}  ·  {result.Status}");
         return result.IsProblem ? 1 : 0;
     }
 
     public static int VerifyToolchain(Args args)
     {
-        if (args.Positional.Count != 1) return Usage("devtools verify-toolchain <installation-path> [--yes]");
+        if (args.Positional.Count != 1) return Usage(args, "devtools verify-toolchain <installation-path> [--yes]");
         var store = Store();
         var snapshot = store.Load();
-        if (snapshot is null) return RequireScan();
+        if (snapshot is null) return RequireScan(args);
         var path = Path.GetFullPath(PlatformPaths.Expand(args.Positional[0]));
         var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         var index = snapshot.Toolchains.FindIndex(t => t.Health == ToolchainHealth.Unverified &&
             string.Equals(Path.TrimEndingDirectorySeparator(t.Path), Path.TrimEndingDirectorySeparator(path), comparison));
-        if (index < 0) return Usage("No unverified toolchain at that path.");
+        if (index < 0) return Usage(args, "No unverified toolchain at that path.");
         var candidate = snapshot.Toolchains[index];
         var executable = ManualToolchainDiscovery.FindExecutable(candidate.Tool, candidate.Path);
         Out.Line("  " + (executable ?? "executable not found") + "  (version probe)");
@@ -966,8 +1153,51 @@ internal static class Commands
 
     public static int Ignore(Args args, bool ignored)
     {
-        if (args.Positional.Count != 1) return Usage(ignored ? "devtools ignore <project-path>" : "devtools unignore <project-path>");
+        if (args.Positional.Count != 1) return Usage(args, ignored ? "devtools ignore <project-path>" : "devtools unignore <project-path>");
         var result = ProjectIgnore.Set(Store(), args.Positional[0], ignored);
+        Out.Line(result.Succeeded ? Out.GreenText(result.Message) : Out.RedText(result.Message));
+        return result.Succeeded ? 0 : 1;
+    }
+
+    public static int Tag(Args args)
+    {
+        const string usage = "devtools tag <project-path> --add <tag> | --remove <tag>";
+        if (args.Positional.Count != 1) return Usage(args, usage);
+        var add = args.Value("add");
+        var remove = args.Value("remove");
+        if ((add is null) == (remove is null)) return Usage(args, usage);
+        var result = add is not null
+            ? ProjectAnnotations.AddTag(Store(), args.Positional[0], add)
+            : ProjectAnnotations.RemoveTag(Store(), args.Positional[0], remove!);
+        Out.Line(result.Succeeded ? Out.GreenText(result.Message) : Out.RedText(result.Message));
+        return result.Succeeded ? 0 : 1;
+    }
+
+    public static int Note(Args args)
+    {
+        const string usage = "devtools note <project-path> --set <text> | --clear";
+        if (args.Positional.Count != 1) return Usage(args, usage);
+        var clear = args.Has("clear");
+        var text = args.Value("set");
+        if (clear == (text is not null)) return Usage(args, usage);
+        var result = ProjectAnnotations.SetNote(Store(), args.Positional[0], clear ? null : text);
+        Out.Line(result.Succeeded ? Out.GreenText(result.Message) : Out.RedText(result.Message));
+        return result.Succeeded ? 0 : 1;
+    }
+
+    public static int Override(Args args)
+    {
+        const string usage = "devtools override <project-path> --tool <tool> --version <version> | --clear";
+        if (args.Positional.Count != 1) return Usage(args, usage);
+        var toolText = args.Value("tool");
+        if (toolText is null) return Usage(args, usage);
+        if (!ToolKinds.TryParse(toolText, out var tool)) return Usage(args, "Unknown tool '" + toolText + "'. " + usage);
+        var clear = args.Has("clear");
+        var version = args.Value("version");
+        if (clear == (version is not null)) return Usage(args, usage);
+        var result = clear
+            ? ProjectAnnotations.ClearOverride(Store(), args.Positional[0], tool)
+            : ProjectAnnotations.SetOverride(Store(), args.Positional[0], tool, version!);
         Out.Line(result.Succeeded ? Out.GreenText(result.Message) : Out.RedText(result.Message));
         return result.Succeeded ? 0 : 1;
     }
@@ -975,7 +1205,7 @@ internal static class Commands
     public static int Env(Args args)
     {
         var snapshot = Store().Load();
-        if (snapshot is null) return RequireScan();
+        if (snapshot is null) return RequireScan(args);
 
         var view = MachineView.Build(snapshot);
         var target = args.Positional.Count > 0 ? args.Positional[0] : Environment.CurrentDirectory;
@@ -1011,7 +1241,7 @@ internal static class Commands
     public static int Shell(Args args)
     {
         var snapshot = Store().Load();
-        if (snapshot is null) return RequireScan();
+        if (snapshot is null) return RequireScan(args);
 
         var view = MachineView.Build(snapshot);
         var target = args.Positional.Count > 0 ? args.Positional[0] : Environment.CurrentDirectory;
@@ -1069,59 +1299,54 @@ internal static class Commands
     {
         var store = Store();
         var snapshot = store.Load();
-        if (snapshot is null) return RequireScan();
+        if (snapshot is null) return RequireScan(args);
 
-        var view = MachineView.Build(snapshot);
-        var plan = InstallPlanner.Build(view, args.Value("tool"), args.Value("version"));
+        var tool = args.Value("tool");
+        var version = args.Value("version");
+        return Reviewed(args,
+            () =>
+            {
+                var plan = InstallPlanner.Build(MachineView.Build(snapshot), tool, version);
+                return new Review(plan, () => WriteToolchainPlan(plan, newer: false,
+                    "No installable missing versions in the current index. Check 'devtools doctor' for unresolved declarations."),
+                    plan.IsEmpty ? null : plan.Plan);
+            },
+            (confirmed, token) =>
+            {
+                var result = InstallExecution.Apply(store, tool, version, confirmed, token);
+                return Applied(result.Succeeded, result.Items, result.Error);
+            },
+            WriteToolchainItem);
+    }
 
-        if (args.Json && !args.Has("apply"))
-        {
-            JsonOut.Write(plan);
-            return 0;
-        }
-
+    private static void WriteToolchainPlan(InstallPlan plan, bool newer, string empty)
+    {
         if (plan.IsEmpty)
         {
-            Out.Line(Out.GreenText("No installable missing versions in the current index. Check 'devtools doctor' for unresolved declarations."));
-            return 0;
+            Out.Line(Out.GreenText(empty));
+            return;
         }
 
         Out.Line();
         Out.Line("  " + Out.BoldText(plan.Title));
         Out.Line("  plan " + plan.Plan);
-
-        if (!args.Has("apply"))
+        var table = newer ? new Table("TOOL", "TARGET", "NEWER", "ACTION", "PLAN") : new Table("TOOL", "VERSION", "ACTION", "PLAN");
+        foreach (var step in plan.Steps)
         {
-            var table = new Table("TOOL", "VERSION", "ACTION", "PLAN");
-            foreach (var step in plan.Steps)
-                table.Add(step.Tool, step.Version, (step.Manual ? "manual: " : "run: ") + step.Display, step.Plan);
-            table.Write();
-
-            Out.Line();
-            Out.Line(Out.DimText("  dry run — nothing was executed."));
-            Out.Line(Out.DimText("  Repeat with the same filters and add --apply --yes --plan " + plan.Plan));
-            return 0;
+            var action = (step.Manual ? "manual: " : "run: ") + step.Display;
+            if (newer)
+                table.Add(step.Tool, step.Version,
+                    step.Outdated switch { true => Out.YellowText(step.Available ?? "newer"), false => Out.GreenText("current"), _ => Out.DimText("unchecked") },
+                    action, step.Plan);
+            else
+                table.Add(step.Tool, step.Version, action, step.Plan);
         }
 
-        if (!args.Has("yes"))
-        {
-            Out.Line(Out.RedText("Refusing to install without --yes."));
-            Out.Line(Out.DimText("Confirm you want these commands run on this machine, then repeat with --yes."));
-            return 2;
-        }
-
-        if (!string.Equals(args.Value("plan"), plan.Plan, StringComparison.OrdinalIgnoreCase))
-            return Usage("The installation plan is missing or has changed. Review it again and provide --plan TOKEN.");
-        var result = InstallExecution.Apply(store, args.Value("tool"), args.Value("version"), plan.Plan);
-        if (args.Json)
-        {
-            JsonOut.Write(result);
-            return result.Succeeded ? 0 : 1;
-        }
-        foreach (var item in result.Items) Out.Line($"  {item.Tool} {item.Version}  ·  {item.Outcome}  ·  {item.Message}");
-        if (result.Error is not null) Out.Line(Out.RedText(result.Error));
-        return result.Succeeded ? 0 : 1;
+        table.Write();
     }
+
+    private static void WriteToolchainItem(InstallItemResult item) =>
+        Out.Line($"  {item.Tool} {item.Version}  ·  {item.Outcome}  ·  {item.Message}");
 
     // ---------------------------------------------------------------- update
 
@@ -1129,7 +1354,7 @@ internal static class Commands
     {
         var store = Store();
         var snapshot = store.Load();
-        if (snapshot is null) return RequireScan();
+        if (snapshot is null) return RequireScan(args);
 
         var tool = args.Value("tool");
         var service = new EndOfLifeService(store.Root);
@@ -1142,153 +1367,326 @@ internal static class Commands
         var releases = service.Load();
         var outdatedOnly = args.Has("outdated-only");
         if (outdatedOnly && releases.Count == 0)
-        {
-            Console.Error.WriteLine("No release data is cached. Run `devtools update --outdated-only --refresh` (this contacts endoflife.date).");
-            return 1;
-        }
+            return Refuse(args, "No release data is cached. Run `devtools update --outdated-only --refresh` (this contacts endoflife.date).");
 
-        var plan = UpdatePlanner.Build(MachineView.Build(snapshot), tool, releases, outdatedOnly);
-
-        if (args.Json && !args.Has("apply"))
-        {
-            JsonOut.Write(plan);
-            return 0;
-        }
-
-        if (plan.IsEmpty)
-        {
-            Out.Line(Out.GreenText("No installed toolchain has a documented update route. See docs/UPDATING.md."));
-            return 0;
-        }
-
-        Out.Line();
-        Out.Line("  " + Out.BoldText(plan.Title));
-        Out.Line("  plan " + plan.Plan);
-
-        if (!args.Has("apply"))
-        {
-            var table = new Table("TOOL", "TARGET", "NEWER", "ACTION", "PLAN");
-            foreach (var step in plan.Steps)
-                table.Add(step.Tool, step.Version,
-                    step.Outdated switch { true => Out.YellowText(step.Available ?? "newer"), false => Out.GreenText("current"), _ => Out.DimText("unchecked") },
-                    (step.Manual ? "manual: " : "run: ") + step.Display, step.Plan);
-            table.Write();
-
-            Out.Line();
-            Out.Line(Out.DimText("  dry run — nothing was executed."));
-            Out.Line(Out.DimText("  Repeat with the same filters and add --apply --yes --plan " + plan.Plan));
-            if (releases.Count == 0)
-                Out.Line(Out.DimText("  NEWER is unchecked: run with --refresh to compare against release data from endoflife.date."));
-            return 0;
-        }
-
-        if (!args.Has("yes"))
-        {
-            Out.Line(Out.RedText("Refusing to update without --yes."));
-            Out.Line(Out.DimText("Confirm you want these commands run on this machine, then repeat with --yes."));
-            return 2;
-        }
-
-        if (!string.Equals(args.Value("plan"), plan.Plan, StringComparison.OrdinalIgnoreCase))
-            return Usage("The update plan is missing or has changed. Review it again and provide --plan TOKEN.");
-
-        var result = UpdateExecution.Apply(store, tool, plan.Plan, releases: releases, outdatedOnly: outdatedOnly);
-        if (args.Json)
-        {
-            JsonOut.Write(result);
-            return result.Succeeded ? 0 : 1;
-        }
-
-        foreach (var item in result.Items) Out.Line($"  {item.Tool} {item.Version}  ·  {item.Outcome}  ·  {item.Message}");
-        if (result.Error is not null) Out.Line(Out.RedText(result.Error));
-        Out.Line(Out.DimText("  Run devtools scan to refresh the index."));
-        return result.Succeeded ? 0 : 1;
+        return Reviewed(args,
+            () =>
+            {
+                var plan = UpdatePlanner.Build(MachineView.Build(snapshot), tool, releases, outdatedOnly);
+                return new Review(plan, () =>
+                {
+                    WriteToolchainPlan(plan, newer: true, "No installed toolchain has a documented update route. See docs/UPDATING.md.");
+                    if (!plan.IsEmpty && releases.Count == 0)
+                        Out.Line(Out.DimText("  NEWER is unchecked: run with --refresh to compare against release data from endoflife.date."));
+                }, plan.IsEmpty ? null : plan.Plan);
+            },
+            (confirmed, token) =>
+            {
+                var result = UpdateExecution.Apply(store, tool, confirmed, token, releases: releases, outdatedOnly: outdatedOnly);
+                return Applied(result.Succeeded, result.Items, result.Error);
+            },
+            WriteToolchainItem,
+            _ => Out.Line(Out.DimText("  Run devtools scan to refresh the index.")));
     }
 
     // ---------------------------------------------------------------- prune
 
     public static int Prune(Args args)
     {
+        if (args.Has("toolchains") || args.Has("unused-toolchains"))
+            return PruneToolchains(args);
+
         var store = Store();
         var snapshot = store.Load();
-        if (snapshot is null) return RequireScan();
+        if (snapshot is null) return RequireScan(args);
 
         DateTimeOffset? olderThan = null;
         if (args.Value("older-than") is { } age)
         {
             if (!int.TryParse(age, out var days) || days < 0 || days > 100000)
-                return Usage("--older-than requires a non-negative number of days");
+                return Usage(args, "--older-than requires a non-negative number of days");
             olderThan = DateTimeOffset.Now.AddDays(-days);
         }
         var artifactName = args.Value("artifact");
         if (artifactName is not null && !ArtifactCleanup.IsKnownName(artifactName))
-            return Usage("--artifact must be node_modules, target, obj, or dist");
-        var targets = ArtifactCleanup.Plan(snapshot.Projects, args.Value("project"), olderThan, args.Has("measure"), artifactName);
-        var fingerprint = ArtifactCleanup.Fingerprint(targets);
+            return Usage(args, "--artifact must be node_modules, target, obj, or dist");
 
-        if (args.Json && !args.Has("apply"))
-        {
-            JsonOut.Write(new { plan = fingerprint, targets = targets.Select(t => new { project = t.Project.DisplayName, path = t.Directory, sizeBytes = t.SizeBytes,
-                available = !ArtifactCleanup.HasUnsafePath(t.Directory), plan = ArtifactCleanup.Fingerprint([t]) }) });
-            return 0;
-        }
+        var project = args.Value("project");
+        var measure = args.Has("measure");
+        return Reviewed(args,
+            () =>
+            {
+                var targets = ArtifactCleanup.Plan(snapshot.Projects, project, olderThan, measure, artifactName);
+                var token = ArtifactCleanup.Fingerprint(targets);
+                var json = new CliCleanupPlan(token, targets.Select(t => new CliCleanupTarget(t.Project.DisplayName, t.Directory,
+                    t.SizeBytes, ArtifactCleanup.Fingerprint([t]), !PathSafety.HasLink(t.Directory))).ToList());
+                return new Review(json, () => WriteCleanupPlan(targets, token, measure), targets.Count == 0 ? null : token);
+            },
+            (confirmed, token) =>
+            {
+                var result = CleanupExecution.Apply(store, project, olderThan, artifactName, confirmed, token);
+                return Applied(result.Succeeded, result.Items, result.Error);
+            },
+            item => Out.Line("    " + (item.Moved ? Out.GreenText("moved to trash ") : Out.RedText("failed ")) + item.Path + "  " + item.Message),
+            applied => Out.Line($"  moved {applied.Items.Count(item => item.Moved)} of {applied.Items.Count} directories to trash"));
+    }
 
-        if (args.Json && args.Has("apply"))
-        {
-            if (!args.Has("yes") || !string.Equals(args.Value("plan"), fingerprint, StringComparison.OrdinalIgnoreCase))
-                return Usage("Review the cleanup plan and provide --yes --plan TOKEN.");
-            var applied = CleanupExecution.Apply(store, args.Value("project"), olderThan, artifactName, fingerprint);
-            JsonOut.Write(applied);
-            return applied.Succeeded ? 0 : 1;
-        }
-
+    private static void WriteCleanupPlan(IReadOnlyList<ArtifactTarget> targets, string token, bool measure)
+    {
         Out.Line();
         Out.Line("  " + Out.BoldText("reclaimable build artifacts"));
         Out.Line("  " + targets.Count + " directories across " + targets.Select(t => t.Project).Distinct().Count() + " projects");
-        Out.Line("  plan " + fingerprint);
+        Out.Line("  plan " + token);
         Out.Line();
 
         foreach (var target in targets)
             Out.Line("    " + Out.DimText("•") + " " + target.Directory +
-                     (args.Has("measure") ? "  ·  " + (target.SizeBytes is null ? "size unavailable" : HumanBytes.Format(target.SizeBytes)) : "") +
-                     (ArtifactCleanup.HasUnsafePath(target.Directory) ? "  ·  unavailable: unsafe path" : "  ·  available"));
-        if (!args.Has("measure")) Out.Line(Out.DimText("  Add --measure to calculate each target's logical file size."));
+                     (measure ? "  ·  " + (target.SizeBytes is null ? "size unavailable" : HumanBytes.Format(target.SizeBytes)) : "") +
+                     (PathSafety.HasLink(target.Directory) ? "  ·  unavailable: unsafe path" : "  ·  available"));
+        if (!measure) Out.Line(Out.DimText("  Add --measure to calculate each target's logical file size."));
+    }
 
-        Out.Line();
+    // ---------------------------------------------------------------- clean-cache
 
-        if (!args.Has("apply"))
+    public static int CleanCache(Args args) => Reviewed(args,
+        () =>
         {
-            Out.Line(Out.DimText("  dry run — nothing was deleted."));
-            Out.Line(Out.DimText("  To move these targets to trash, repeat this command with the same filters and add --apply --yes --plan " + fingerprint));
+            var plan = CacheCleanup.Plan(new CacheCleanupContext());
+            var json = new
+            {
+                plan = plan.Token,
+                caches = plan.Entries.Select(entry => new
+                {
+                    tool = entry.Tool,
+                    label = entry.Label,
+                    path = entry.Path,
+                    present = entry.Present,
+                    safe = entry.Safe,
+                    sizeBytes = entry.SizeBytes,
+                    sizeStatus = entry.SizeStatus,
+                    action = entry.Action,
+                    runnable = entry.Runnable,
+                    manual = entry.IsManual,
+                    instruction = entry.Instruction,
+                    command = entry.FileName is null ? null : entry.DisplayCommand,
+                    safetyError = entry.SafetyError
+                })
+            };
+            return new Review(json, () => WriteCachePlan(plan), plan.Token);
+        },
+        (confirmed, token) =>
+        {
+            var result = CacheCleanupExecution.Apply(Store(), confirmed, token);
+            return Applied(result.Succeeded, result.Items, result.Error);
+        },
+        item => Out.Line("    " + (item.Succeeded ? Out.GreenText(item.Outcome) : Out.RedText(item.Outcome)) + " " +
+                         item.Tool + " " + item.Path + "  " + item.Message));
+
+    private static void WriteCachePlan(CacheCleanupPlan plan)
+    {
+        Out.Line();
+        Out.Line("  " + Out.BoldText("package caches") + "  " + Out.DimText("(opt-in; never touched by devtools prune)"));
+        Out.Line("  plan " + plan.Token);
+        Out.Line();
+        foreach (var entry in plan.Entries)
+        {
+            Out.Line("    " + Out.DimText("•") + " " + entry.Label + " " + Out.DimText("(" + entry.Tool + ")") + "  " + entry.Path);
+            var size = entry.SizeBytes is null
+                ? "size unavailable (" + entry.SizeStatus + ")"
+                : HumanBytes.Format(entry.SizeBytes);
+            var action = entry.Action == CacheCleanupAction.Refused
+                ? "refused: " + (entry.SafetyError ?? entry.Instruction)
+                : !entry.Present
+                    ? "not present"
+                    : entry.Action switch
+                    {
+                        CacheCleanupAction.Command => "run: " + entry.DisplayCommand,
+                        CacheCleanupAction.Trash => "move to trash: " + entry.Path,
+                        CacheCleanupAction.Manual => "manual: " + entry.Instruction,
+                        _ => "refused"
+                    };
+            Out.Line("      " + size + "  ·  " + action);
+        }
+    }
+
+    // ---------------------------------------------------------------- undo
+
+    public static int Undo(Args args)
+    {
+        var store = Store();
+        if (args.Has("list"))
+        {
+            var plans = UndoPlanner.ListPlans(store);
+            if (args.Json)
+            {
+                JsonOut.Write(plans);
+                return 0;
+            }
+
+            Out.Line();
+            Out.Line("  " + Out.BoldText("recent undoable plans"));
+            if (plans.Count == 0)
+                Out.Line("    " + Out.DimText("none"));
+            foreach (var item in plans)
+                Out.Line($"    {item.PlanId}  {item.Actions}  {Out.DimText(Format.Relative(item.LastAt))}  {item.Summary}");
+            Out.Line();
+            Out.Line(Out.DimText("  devtools undo <plan-id>    review the undo plan (dry run)"));
+            Out.Line();
             return 0;
         }
 
-        if (!args.Has("yes"))
+        if (args.Positional.Count != 1)
+            return Usage(args, "devtools undo <plan-id> [--apply --yes --plan TOKEN] | devtools undo --list");
+
+        // A plan that cannot be undone is refused on review. On apply the execution plans again and
+        // audits the refusal under the plan being undone.
+        var planId = args.Positional[0];
+        UndoPlan? reviewed = null;
+        if (!args.Has("apply"))
         {
-            Out.Line(Out.RedText("Refusing to delete without --yes."));
-            return 2;
+            reviewed = UndoPlanner.Plan(store, planId);
+            if (reviewed.Error is not null) return Refuse(args, reviewed.Error);
         }
 
-        if (!string.Equals(args.Value("plan"), fingerprint, StringComparison.OrdinalIgnoreCase))
-        {
-            Out.Line(Out.RedText("The cleanup plan is missing or has changed. Review the current list and use its --plan value."));
-            return 2;
-        }
-
-        var result = CleanupExecution.Apply(store, args.Value("project"), olderThan, artifactName, fingerprint);
-        foreach (var item in result.Items)
-            Out.Line("    " + (item.Moved ? Out.GreenText("moved to trash ") : Out.RedText("failed ")) + item.Path + "  " + item.Message);
-        if (result.Error is not null) Out.Line(Out.RedText(result.Error));
-        Out.Line($"  moved {result.Items.Count(item => item.Moved)} of {targets.Count} directories to trash");
-        return result.Succeeded ? 0 : 1;
+        return Reviewed(args,
+            () => new Review(reviewed!, () => WriteUndoPlan(reviewed!), reviewed!.Token),
+            (confirmed, token) =>
+            {
+                var result = UndoExecution.Apply(store, planId, confirmed, token);
+                return Applied(result.Succeeded, result.Items, result.Error);
+            },
+            item => Out.Line($"    {OutcomeLabel(item.Outcome)} {item.Action}  {item.Target}  {item.Message}"));
     }
+
+    private static void WriteUndoPlan(UndoPlan plan)
+    {
+        Out.Line();
+        Out.Line("  " + Out.BoldText("undo ") + plan.PlanId);
+        Out.Line("  plan " + plan.Token);
+        Out.Line();
+        foreach (var step in plan.Steps)
+        {
+            Out.Line($"    {OutcomeLabel(step.Outcome)} {step.Action}  {step.Target}");
+            Out.Line("      " + step.Command);
+            if (!string.Equals(step.Message, step.Command, StringComparison.Ordinal))
+                Out.Line("      " + Out.DimText(step.Message));
+        }
+    }
+
+    /// <summary>An Action Plan outcome as a fixed-width, coloured label.</summary>
+    private static string OutcomeLabel(string outcome) => outcome switch
+    {
+        "ok" or "created" or "trashed" or "planned" => Out.GreenText(outcome.PadRight(8)),
+        "skipped" => Out.DimText("skipped "),
+        "manual" => Out.YellowText("manual  "),
+        _ => Out.RedText(outcome.PadRight(8))
+    };
+
+    private static int PruneToolchains(Args args)
+    {
+        if (args.Has("artifact") || args.Has("older-than") || args.Has("project"))
+            return Usage(args, "--toolchains cannot be combined with --project, --artifact or --older-than");
+
+        var forceRequested = args.Has("force");
+        var projectList = args.Value("projects") ?? args.Value("force-projects");
+        List<string>? forceProjects = null;
+        if (!string.IsNullOrWhiteSpace(projectList) && projectList != "true")
+        {
+            if (!forceRequested)
+                return Usage(args, "--projects requires --force; a forced override must explicitly list every affected project.");
+            forceProjects = projectList
+                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
+        if (forceRequested && (forceProjects is null || forceProjects.Count == 0))
+            return Usage(args, "--force requires --projects NAME[,NAME] listing every affected project.");
+
+        var store = Store();
+        var snapshot = store.Load();
+        if (snapshot is null) return RequireScan(args);
+
+        return Reviewed(args,
+            () =>
+            {
+                var plan = ToolchainPrunePlanner.Build(MachineView.Build(snapshot), forceProjects);
+                return new Review(plan, () => WriteToolchainPrunePlan(plan), plan.IsEmpty ? null : plan.Plan);
+            },
+            (confirmed, token) =>
+            {
+                var result = ToolchainPruneExecution.Apply(store, forceProjects, confirmed, token);
+                return Applied(result.Succeeded, result.Items, result.Error);
+            },
+            item => Out.Line($"    {OutcomeLabel(item.Outcome)} {item.Tool} {item.Version} ({item.Manager})  {item.Message}"),
+            applied =>
+            {
+                if (applied.Succeeded && applied.Items.Count > 0)
+                    Out.Line(Out.DimText(applied.Items.Any(item => item.Outcome == "manual")
+                        ? "  Run devtools scan to refresh the index after any manual steps are completed."
+                        : "  Run devtools scan to refresh the index."));
+            });
+    }
+
+    private static void WriteToolchainPrunePlan(ToolchainPrunePlan plan)
+    {
+        Out.Line();
+        Out.Line("  " + Out.BoldText("toolchain prune"));
+        if (plan.IsEmpty)
+        {
+            Out.Line("  " + Out.GreenText("Nothing to prune."));
+        }
+        else
+        {
+            var runnable = plan.Steps.Count(step => !step.Manual);
+            var manual = plan.Steps.Count(step => step.Manual);
+            Out.Line($"  {plan.Steps.Count} healthy, non-stale toolchain{(plan.Steps.Count == 1 ? "" : "s")}" +
+                     $"  ·  {runnable} runnable  ·  {manual} manual");
+            Out.Line("  plan " + plan.Plan);
+            Out.Line();
+
+            var table = new Table("TOOL", "VERSION", "MANAGER", "DISK", "ACTION", "PATH");
+            foreach (var step in plan.Steps)
+                table.Add(
+                    step.Tool.PadRight(8),
+                    step.Version.PadRight(14),
+                    (string.IsNullOrWhiteSpace(step.Manager) ? "—" : step.Manager).PadRight(12),
+                    HumanBytes.Format(step.DiskBytes).PadRight(8),
+                    (step.Manual ? "manual: " : "run: ") + step.Display,
+                    Out.DimText(Format.Path(step.Path, 48)));
+            table.Write();
+
+            foreach (var step in plan.Steps.Where(step => step.AffectedProjects.Count > 0))
+                Out.Line("    " + Out.YellowText("forced ") + step.Tool + " " + step.Version +
+                         " affects: " + string.Join(", ", step.AffectedProjects));
+            if (plan.Steps.Any(step => step.DiskBytes is null))
+                Out.Line(Out.DimText("  Run devtools scan --measure to record disk bytes for unmeasured toolchains."));
+        }
+
+        if (plan.Refused.Count == 0) return;
+        Out.Line();
+        Out.Line("  " + Out.BoldText("kept by interlock"));
+        var refused = new Table("TOOL", "VERSION", "MANAGER", "REASON", "AFFECTED PROJECTS", "PATH");
+        foreach (var refusal in plan.Refused)
+            refused.Add(
+                refusal.Tool.PadRight(8),
+                refusal.Version.PadRight(14),
+                (string.IsNullOrWhiteSpace(refusal.Manager) ? "—" : refusal.Manager).PadRight(12),
+                refusal.Reason,
+                refusal.AffectedProjects.Count == 0 ? Out.DimText("—") : string.Join(", ", refusal.AffectedProjects),
+                Out.DimText(Format.Path(refusal.Path, 48)));
+        refused.Write();
+        if (plan.Refused.Any(refusal => refusal.Reason == "referenced by active project"))
+            Out.Line(Out.DimText("  A referenced toolchain needs --force --projects NAME[,NAME] naming every affected project."));
+    }
+
 
     // ---------------------------------------------------------------- disk
 
     public static int Disk(Args args)
     {
         var snapshot = Store().Load();
-        if (snapshot is null) return RequireScan();
+        if (snapshot is null) return RequireScan(args);
 
         var view = MachineView.Build(snapshot);
 
@@ -1340,19 +1738,20 @@ internal static class Commands
     public static int Export(Args args)
     {
         var snapshot = Store().Load();
-        if (snapshot is null) return RequireScan();
+        if (snapshot is null) return RequireScan(args);
 
         var view = MachineView.Build(snapshot);
         var format = args.Value("format") ?? "mise";
 
-        // One project's own mise.toml instead of the machine-wide summary.
-        if (format == "mise" && args.Value("project") is { } projectPath)
+        // One project's own mise.toml or .tool-versions instead of the machine-wide summary.
+        if (format is "mise" or "tool-versions" && args.Value("project") is { } projectPath)
         {
             var wanted = Path.GetFullPath(projectPath);
             var match = snapshot.Projects.FirstOrDefault(p => string.Equals(Path.GetFullPath(p.Path), wanted,
                 OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal));
             if (match is null) { Console.Error.WriteLine("No indexed project at " + wanted + ". Run `devtools list` to see the indexed paths."); return 1; }
-            Console.Write(MiseExport.Build(match).Text);
+            var export = format == "mise" ? MiseExport.Build(match) : ToolVersionsExport.Build(match);
+            Console.Write(export.Text);
             return 0;
         }
 
@@ -1417,10 +1816,174 @@ internal static class Commands
                 break;
 
             default:
-                return Usage("devtools export --format mise|sdkmanrc|lock");
+                return Usage(args, "devtools export --format mise|tool-versions|sdkmanrc|lock");
         }
 
         return 0;
+    }
+
+    // ---------------------------------------------------------------- sync
+
+
+    /// <summary>
+    /// Compares an exported lockfile with the current index. --check never writes and exits 1 on drift.
+    /// --apply executes the reviewed exact installs and native pin migrations with a plan token.
+    /// </summary>
+    public static int Sync(Args args)
+    {
+        if (args.Positional.Count > 1) return Usage(args, "devtools sync [LOCKFILE] [--check] [--json]");
+
+        var check = args.Has("check");
+        if (check && args.Has("apply")) return Usage(args, "Use either --check or --apply, not both.");
+        var lockfilePath = SyncLockfilePath(args);
+        SyncLockfile lockfile;
+        try { lockfile = LockfileReader.Read(lockfilePath); }
+        catch (InvalidDataException ex) { return Refuse(args, "sync: " + ex.Message); }
+
+        // A dry run reads the index without creating the application directory.
+        IndexSnapshot? snapshot = null;
+        if (!args.Has("apply"))
+        {
+            snapshot = new SqliteStore(PlatformPaths.ApplicationData, createDirectory: false).Load();
+            if (snapshot is null) return RequireScan(args);
+        }
+
+        return Reviewed(args,
+            () =>
+            {
+                var plan = SyncPlanner.Build(snapshot!, lockfile);
+                return new Review(SyncPlanJson(lockfilePath, plan), () => WriteSyncPlan(lockfilePath, plan),
+                    plan.InstallSteps.Count + plan.ProjectEdits.Count == 0 ? null : plan.Token,
+                    check && plan.HasDrift ? 1 : 0);
+            },
+            (confirmed, token) =>
+            {
+                var result = SyncExecution.Apply(Store(), lockfile, confirmed, token);
+                return Applied(result.Succeeded, result.Items, result.Error, result.BackupDirectory);
+            },
+            item => Out.Line("  " + OutcomeLabel(item.Outcome) + "  " + item.Kind + "  " + item.Message +
+                             (item.Path is null ? "" : "  " + Out.DimText(item.Path))),
+            applied =>
+            {
+                if (applied.Items.Any(item => item.Outcome == "manual"))
+                    Out.Line(Out.DimText("  Complete the manual steps above, then run devtools scan."));
+                else if (applied.Succeeded && applied.Items.Count > 0)
+                    Out.Line(Out.DimText("  Run devtools scan to refresh the index."));
+            });
+    }
+
+    private static string SyncLockfilePath(Args args)
+    {
+        string? value = args.Positional.Count > 0 ? args.Positional[0] : args.Value("lockfile");
+        if (value is null || string.Equals(value, "true", StringComparison.OrdinalIgnoreCase))
+        {
+            var checkValue = args.Value("check");
+            if (checkValue is not null && !string.Equals(checkValue, "true", StringComparison.OrdinalIgnoreCase))
+                value = checkValue;
+        }
+
+        return PlatformPaths.Expand(value ?? "devtools.lock");
+    }
+
+    private static object SyncPlanJson(string lockfilePath, SyncPlan plan) => new
+    {
+        lockfile = lockfilePath,
+        schema = plan.Lockfile.Schema,
+        generatedAt = plan.Lockfile.GeneratedAt,
+        plan = plan.Token,
+        drift = plan.Drift.Select(item => new
+        {
+            kind = item.Kind,
+            tool = item.Tool is { } tool ? ToolKinds.Display(tool) : null,
+            item.Expected,
+            item.Actual,
+            item.ProjectName,
+            item.ProjectPath,
+            item.Description
+        }),
+        installSteps = plan.InstallSteps.Select(step => new
+        {
+            tool = step.Tool,
+            version = step.Version,
+            manual = step.Manual,
+            command = step.Manual ? null : step.Display,
+            hint = step.Manual ? step.Hint : null,
+            description = step.Description,
+            arguments = step.Arguments
+        }),
+        projectEdits = plan.ProjectEdits.Select(edit => new
+        {
+            tool = ToolKinds.Display(edit.Tool),
+            edit.Target,
+            project = edit.ProjectName,
+            projectPath = edit.Edit.ProjectPath,
+            path = edit.FullPath,
+            relativePath = edit.RelativePath,
+            change = edit.Edit.Change,
+            before = edit.Edit.Before,
+            after = edit.Edit.After
+        }),
+        reportedOnly = plan.ReportedOnly,
+        skipped = plan.Skipped
+    };
+
+    private static void WriteSyncPlan(string lockfilePath, SyncPlan plan)
+    {
+        Out.Line();
+        Out.Line("  " + Out.BoldText("sync " + lockfilePath) + Out.DimText("  (lock schema " + plan.Lockfile.Schema +
+            (plan.Lockfile.GeneratedAt is { } generatedAt
+                ? ", generated " + generatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm")
+                : "") + ")"));
+
+        if (plan.Drift.Count == 0)
+        {
+            Out.Line("  " + Out.GreenText("no drift: the lockfile matches this index."));
+        }
+        else
+        {
+            Out.Line("  " + Out.RedText(plan.Drift.Count + " drift item" + (plan.Drift.Count == 1 ? "" : "s")) +
+                     " between the lockfile and this index:");
+            foreach (var drift in plan.Drift)
+                Out.Line("    " + Out.RedText("✘") + " " + drift.Description);
+        }
+
+        if (plan.InstallSteps.Count > 0)
+        {
+            Out.Line();
+            Out.Line("  " + Out.BoldText("toolchain steps"));
+            foreach (var step in plan.InstallSteps)
+            {
+                var action = step.Manual ? Out.YellowText("manual: ") : Out.GreenText("run: ");
+                Out.Line("    " + action + step.Display + Out.DimText("  (" + step.Tool + " " + step.Version + ")"));
+            }
+        }
+
+        if (plan.ProjectEdits.Count > 0)
+        {
+            Out.Line();
+            Out.Line("  " + Out.BoldText("project pin edits") +
+                     Out.DimText("  (existing native pin files only; backups before writing)"));
+            foreach (var edit in plan.ProjectEdits)
+                Out.Line("    " + Out.CyanText("migrate: ") + Truncate(edit.ProjectName, 26).PadRight(28) +
+                         edit.RelativePath.PadRight(18) + Out.DimText(edit.Edit.Change));
+        }
+
+        if (plan.ReportedOnly.Count > 0)
+        {
+            Out.Line();
+            Out.Line("  " + Out.DimText("reported only:"));
+            foreach (var note in plan.ReportedOnly.Distinct()) Out.Line("    " + Out.DimText("· " + note));
+        }
+
+        if (plan.Skipped.Count > 0)
+        {
+            Out.Line();
+            Out.Line("  " + Out.DimText("skipped:"));
+            foreach (var note in plan.Skipped.Distinct()) Out.Line("    " + Out.DimText("· " + note));
+        }
+
+        Out.Line();
+        Out.Line("  plan " + plan.Token);
     }
 
     // ---------------------------------------------------------------- roots
@@ -1429,7 +1992,7 @@ internal static class Commands
     {
         var store = Store();
         using var operationLock = store.TryAcquireScanLock();
-        if (operationLock is null) return Usage("Another operation is using this index.");
+        if (operationLock is null) return Usage(args, "Another operation is using this index.");
         var config = store.LoadConfig();
         var action = args.Positional.Count > 0 ? args.Positional[0].ToLowerInvariant() : "list";
         var pathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
@@ -1477,34 +2040,194 @@ internal static class Commands
         }
     }
 
+    // ---------------------------------------------------------------- pin
+
+
+    /// <summary>
+    /// Makes one indexed toolchain its manager's global default, with the manager's documented command.
+    /// Dry run by default; managers with no documented non-interactive command print the manual route.
+    /// </summary>
+    public static int Default(Args args)
+    {
+        const string usage = "devtools default --tool <tool> --version <v> [--path P] [--apply --yes --plan TOKEN]";
+        var toolText = args.Value("tool");
+        var version = args.Value("version");
+        if (string.IsNullOrWhiteSpace(toolText) || string.IsNullOrWhiteSpace(version)) return Usage(args, usage);
+        if (!ToolKinds.TryParse(toolText, out var tool)) return Refuse(args, "unknown tool: " + toolText);
+
+        var store = Store();
+        var snapshot = store.Load();
+        if (snapshot is null) return RequireScan(args);
+
+        var path = args.Value("path");
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        var candidates = snapshot.Toolchains
+            .Where(t => t.Tool == tool && string.Equals(t.Version, version, StringComparison.OrdinalIgnoreCase) && !t.Stale)
+            .Where(t => path is null || string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(t.Path)),
+                Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)), comparison))
+            .ToList();
+        if (candidates.Count == 0)
+            return Refuse(args, $"No indexed {ToolKinds.Display(tool)} {version} toolchain{(path is null ? "" : " at " + path)}; run devtools toolchains to see what is installed.");
+        if (candidates.Count > 1)
+            return Refuse(args, $"{candidates.Count} indexed {ToolKinds.Display(tool)} {version} toolchains match; choose one with --path: " +
+                                string.Join(", ", candidates.Select(t => t.Path)));
+
+        var toolchain = candidates[0];
+        string? planId = null;
+        return Reviewed(args,
+            () =>
+            {
+                var plan = GlobalDefaultPlanner.Plan(toolchain);
+                var json = new
+                {
+                    tool = ToolKinds.Display(tool), version = toolchain.Version, manager = toolchain.Manager, path = toolchain.Path,
+                    runnable = plan.Runnable, command = plan.Runnable ? plan.Display : null, warning = plan.Warning,
+                    manual = plan.ManualHint, plan = plan.Runnable ? plan.Token : null
+                };
+                return new Review(json, () =>
+                {
+                    Out.Line();
+                    Out.Line("  " + Out.BoldText($"default {ToolKinds.Display(tool)} {toolchain.Version}") +
+                             Out.DimText($"  {toolchain.Manager ?? "unknown manager"} · {toolchain.Path}"));
+                    if (!plan.Runnable)
+                    {
+                        Out.Line("  " + Out.YellowText("manual: ") + plan.ManualHint);
+                        return;
+                    }
+
+                    Out.Line("  run: " + plan.Display);
+                    if (plan.Warning is not null) Out.Line("  " + Out.YellowText(plan.Warning));
+                    Out.Line("  plan " + plan.Token);
+                }, plan.Runnable ? plan.Token : null);
+            },
+            (confirmed, token) =>
+            {
+                var run = GlobalDefaultExecution.Apply(store, tool, toolchain.Path, confirmed, token);
+                planId = run.PlanId;
+                return Applied(run.Succeeded, run.Items.Select(item => new StepItem(item.Step.Target, item.Outcome, item.Message)).ToList(), run.Error);
+            },
+            item => Out.Line("  " + OutcomeLabel(item.Outcome) + "  " + item.Target + "  " + item.Message),
+            _ => Out.Line(Out.DimText("  plan id " + planId + "  (devtools undo " + planId + ")")));
+    }
+
+    /// <summary>One step of an Action Plan run, for commands whose execution returns the run itself.</summary>
+    private sealed record StepItem(string Target, string Outcome, string Message);
+
+    public static int Pin(Args args)
+    {
+        var toolText = args.Value("tool");
+        if (string.IsNullOrWhiteSpace(toolText))
+            return Usage(args, "devtools pin --tool <node|deno|python|jdk|ruby|dotnet|rust> --version <v> [PATH]");
+
+        if (!ToolKinds.TryParse(toolText, out var tool))
+            return Refuse(args, "unknown tool: " + toolText + "; supported: " + PinPlanner.SupportedTools);
+
+        var target = args.Value("version");
+        if (string.IsNullOrWhiteSpace(target))
+            return Usage(args, "devtools pin --tool " + ToolKinds.Display(tool) + " --version <v> [PATH]");
+        if (args.Positional.Count > 1)
+            return Usage(args, "devtools pin --tool <tool> --version <v> [PATH]");
+
+        if (!PinPlanner.Supports(tool))
+            return Refuse(args, "no native pin file is supported for " + ToolKinds.Display(tool) + "; supported: " + PinPlanner.SupportedTools);
+
+        var store = Store();
+        var snapshot = store.Load();
+        if (snapshot is null) return RequireScan(args);
+
+        var requestedPath = args.Positional.Count == 0 ? null : args.Positional[0];
+        var project = PinPlanner.FindProject(snapshot, requestedPath, out var lookupError);
+        if (project is null) return Refuse(args, lookupError ?? "No indexed project at that path.");
+
+        var plan = PinPlanner.Plan(project, tool, target);
+        if (plan.IsRefused) return Refuse(args, plan.Error ?? "The pin plan was refused.");
+
+        return Reviewed(args,
+            () => new Review(new
+            {
+                tool = ToolKinds.Display(tool),
+                target = plan.Target,
+                project = plan.ProjectName,
+                projectPath = plan.ProjectPath,
+                status = plan.Status.ToString().ToLowerInvariant(),
+                plan = plan.Fingerprint,
+                path = plan.FullPath,
+                relativePath = plan.RelativePath,
+                createsFile = plan.CreatesFile,
+                change = plan.Edit?.Change,
+                before = plan.Edit?.Before,
+                after = plan.Edit?.After
+            }, () => WritePinPlan(tool, plan), plan.IsUnchanged ? null : plan.Fingerprint),
+            (confirmed, token) =>
+            {
+                var result = PinExecution.Apply(store, tool, target, requestedPath, confirmed, token);
+                return Applied(result.Succeeded, result.Items, result.Error, result.BackupDirectory);
+            },
+            item => Out.Line("  " + (item.Succeeded ? Out.GreenText("✎ ") : Out.RedText("✘ ")) + item.Path + "  " + item.Message),
+            applied =>
+            {
+                if (applied.Succeeded) Out.Line(Out.DimText("  rescan to refresh the index"));
+            });
+    }
+
+    private static void WritePinPlan(ToolKind tool, PinPlan plan)
+    {
+        Out.Line();
+        Out.Line("  " + Out.BoldText($"pin {ToolKinds.Display(tool)} → {plan.Target}") + Out.DimText("  " + plan.ProjectName));
+        if (plan.IsUnchanged)
+        {
+            Out.Line("  " + plan.RelativePath + " is already pinned to " + plan.Target + ".");
+            return;
+        }
+
+        var edit = plan.Edit!;
+        Out.Line("  " + (plan.CreatesFile ? "create " : "update ") + edit.FullPath);
+        Out.Line("  plan " + plan.Fingerprint);
+        Out.Line();
+        if (plan.CreatesFile)
+        {
+            foreach (var line in DisplayLines(edit.After))
+                Out.Line("    " + Out.GreenText("+ " + line));
+            return;
+        }
+
+        WriteDiff(edit);
+        Out.Line("  resulting content:");
+        foreach (var line in DisplayLines(edit.After))
+            Out.Line("    " + line);
+    }
+
+    private static string[] DisplayLines(string content)
+    {
+        var normalized = content.Replace("\r\n", "\n");
+        if (normalized.EndsWith('\n')) normalized = normalized[..^1];
+        return normalized.Split('\n');
+    }
+
     // ---------------------------------------------------------------- migrate
 
     public static int Migrate(Args args)
     {
         var store = Store();
         var snapshot = store.Load();
-        if (snapshot is null) return RequireScan();
+        if (snapshot is null) return RequireScan(args);
 
         var toolText = args.Positional.Count > 0 ? args.Positional[0] : args.Value("tool");
         var target = args.Value("to");
 
         if (toolText is null || !ToolKinds.TryParse(toolText, out var tool))
-            return Usage("devtools migrate <node|deno|python|jdk|gradle|ruby|dotnet> --to <version>");
+            return Usage(args, "devtools migrate <node|deno|python|jdk|gradle|ruby|dotnet> --to <version>");
 
         if (string.IsNullOrWhiteSpace(target))
-            return Usage("devtools migrate " + toolText + " --to <version>");
+            return Usage(args, "devtools migrate " + toolText + " --to <version>");
 
         if (!MigrationPlanner.IsValidTarget(target.Trim()))
-            return Usage("The target must be a version identifier without spaces or control characters.");
+            return Usage(args, "The target must be a version identifier without spaces or control characters.");
         if (args.Value("from") is { } sourceVersion && !MigrationPlanner.IsValidTarget(sourceVersion))
-            return Usage("The source version filter is invalid.");
+            return Usage(args, "The source version filter is invalid.");
 
         if (MigrationPlanner.FilesFor(tool).Count == 0)
-        {
-            Out.Line(Out.RedText("no file editors for ") + ToolKinds.Display(tool));
-            Out.Line(Out.DimText("supported: node, deno, python, jdk, gradle, ruby, dotnet"));
-            return 2;
-        }
+            return Refuse(args, "no file editors for " + ToolKinds.Display(tool) + "; supported: node, deno, python, jdk, gradle, ruby, dotnet");
 
         var options = new MigrationOptions
         {
@@ -1514,43 +2237,32 @@ internal static class Commands
             IncludeRanges = args.Has("include-ranges")
         };
 
-        var plan = MigrationPlanner.Plan(snapshot.Projects.Where(p => !p.Stale), options);
-
-        if (args.Json && !args.Has("apply"))
-        {
-            JsonOut.Write(new
+        return Reviewed(args,
+            () =>
             {
-                tool = ToolKinds.Display(tool),
-                target = options.Target,
-                plan = plan.Fingerprint,
-                projects = plan.ProjectsAffected,
-                files = plan.Edits.Count,
-                edits = plan.Edits.Select(edit => new
-                {
-                    project = edit.ProjectName,
-                    projectPath = edit.ProjectPath,
-                    path = edit.FullPath,
-                    edit.RelativePath,
-                    edit.Change,
-                    edit.Before,
-                    edit.After
-                }),
-                skipped = plan.Skipped
+                var plan = MigrationPlanner.Plan(snapshot.Projects, options);
+                var json = new CliMigrationPlan(ToolKinds.Display(tool), options.Target, plan.Fingerprint, plan.ProjectsAffected,
+                    plan.Edits.Select(edit => new CliMigrationEdit(edit.ProjectName, edit.ProjectPath, edit.FullPath,
+                        edit.RelativePath, edit.Change, edit.Before, edit.After)).ToList(),
+                    plan.Skipped);
+                return new Review(json, () => WriteMigrationPlan(args, plan, options), plan.IsEmpty ? null : plan.Fingerprint);
+            },
+            (confirmed, token) =>
+            {
+                var result = MigrationExecution.Apply(store, options, confirmed, token);
+                return Applied(result.Succeeded, result.Items, result.Error, result.BackupDirectory);
+            },
+            item => Out.Line("  " + (item.Succeeded ? Out.GreenText("✎ ") : Out.RedText("✘ ")) + item.Path + "  " + item.Message),
+            applied =>
+            {
+                if (applied.Succeeded) Out.Line(Out.DimText("  rescan to refresh the index"));
             });
-            return 0;
-        }
+    }
 
-        if (args.Json && args.Has("apply"))
-        {
-            if (!args.Has("yes") || !string.Equals(args.Value("plan"), plan.Fingerprint, StringComparison.OrdinalIgnoreCase))
-                return Usage("Review the migration plan and provide --yes --plan TOKEN.");
-            var appliedResult = MigrationExecution.Apply(store, options, plan.Fingerprint);
-            JsonOut.Write(appliedResult);
-            return appliedResult.Succeeded ? 0 : 1;
-        }
-
+    private static void WriteMigrationPlan(Args args, MigrationPlan plan, MigrationOptions options)
+    {
         Out.Line();
-        Out.Line("  " + Out.BoldText($"migrate {ToolKinds.Display(tool)} → {options.Target}") +
+        Out.Line("  " + Out.BoldText($"migrate {ToolKinds.Display(options.Tool)} → {options.Target}") +
                  (options.From is null ? "" : Out.DimText($"  (from {options.From})")));
 
         if (plan.IsEmpty)
@@ -1558,8 +2270,7 @@ internal static class Commands
             Out.Line("  " + Out.GreenText("nothing to change."));
             if (plan.Skipped.Count > 0)
                 Out.Line("  " + Out.DimText(plan.Skipped.Count + " file(s) skipped — see --json"));
-            Out.Line();
-            return 0;
+            return;
         }
 
         Out.Line("  " + plan.Edits.Count + " file" + (plan.Edits.Count == 1 ? "" : "s") +
@@ -1592,35 +2303,8 @@ internal static class Commands
                 Out.Line(Out.DimText("    … use --json for the full list"));
         }
 
-        Out.Line();
-
-        if (!args.Has("apply"))
-        {
-            Out.Line(Out.DimText("  dry run — nothing was written."));
-            Out.Line(Out.DimText("  show the diff:  ") + "devtools migrate " + ToolKinds.Display(tool) +
-                     " --to " + options.Target + " --diff");
-            Out.Line(Out.DimText("  apply it:       ") + "devtools migrate " + ToolKinds.Display(tool) +
-                     " --to " + options.Target + " --apply --yes --plan " + plan.Fingerprint + " (with the same filters)");
-            Out.Line();
-            return 0;
-        }
-
-        if (!args.Has("yes"))
-        {
-            Out.Line(Out.RedText("Refusing to rewrite files without --yes."));
-            Out.Line(Out.DimText("Review with --diff first, then repeat with --apply --yes."));
-            return 2;
-        }
-
-        if (!string.Equals(args.Value("plan"), plan.Fingerprint, StringComparison.OrdinalIgnoreCase))
-            return Usage("The migration plan is missing or has changed. Review it again and provide --plan TOKEN.");
-        var result = MigrationExecution.Apply(store, options, plan.Fingerprint);
-        if (args.Json) { JsonOut.Write(result); return result.Succeeded ? 0 : 1; }
-        foreach (var item in result.Items)
-            Out.Line("  " + (item.Succeeded ? Out.GreenText("✎ ") : Out.RedText("✘ ")) + item.Path + "  " + item.Message);
-        if (result.Error is not null) Out.Line(Out.RedText(result.Error));
-        Out.Line(Out.DimText("  backups: " + result.BackupDirectory + "; rescan to refresh the index"));
-        return result.Succeeded ? 0 : 1;
+        if (!args.Has("diff"))
+            Out.Line(Out.DimText("  show the diff: add --diff"));
     }
 
     private static void WriteDiff(FileEdit edit)
@@ -1640,13 +2324,45 @@ internal static class Commands
 
     // ---------------------------------------------------------------- support
 
-    public static int Support(Args args)
+    public static int Support(Args args, PluginCatalog? plugins = null)
     {
         var ecosystems = MarkerCatalog.MarkersByEcosystem
             .OrderBy(pair => pair.Key)
             .ToDictionary(pair => pair.Key, pair => pair.Value);
 
         var parsers = ProjectScanner.Defaults().Select(p => new { id = p.Id, ecosystem = p.Ecosystem }).ToList();
+
+        // Plugin manifests are user-supplied; they never count as compiled-in inventory.
+        var pluginCatalog = plugins ?? PluginCatalog.LoadDefault();
+        var pluginTools = pluginCatalog.Manifests.Select(manifest => manifest.Tool).ToHashSet();
+
+        var inventoriedTools = ToolchainInventory.CreateBuiltIn(allowProbing: false).Tools.ToHashSet();
+        var managedTools = ToolKinds.All.Where(VersionManagers.IsInstallable).ToHashSet();
+        var advisoryTools = ToolKinds.All
+            .Where(tool => !inventoriedTools.Contains(tool) && !managedTools.Contains(tool))
+            .ToHashSet();
+
+        static string CategoryOf(ToolKind tool, HashSet<ToolKind> inventoried, HashSet<ToolKind> managed) =>
+            inventoried.Contains(tool) ? "inventoried"
+            : managed.Contains(tool) ? "managed"
+            : "advisory";
+
+        var tools = ToolKinds.All.Select(tool => new
+        {
+            tool = ToolKinds.Display(tool),
+            ecosystem = ToolKinds.DisplayEcosystem(ToolKinds.EcosystemOf(tool)),
+            category = CategoryOf(tool, inventoriedTools, managedTools),
+            inventoried = inventoriedTools.Contains(tool),
+            plugin = pluginTools.Contains(tool),
+            managers = InstallPlanner.Managers.TryGetValue(tool, out var toolManagers)
+                ? toolManagers
+                : Array.Empty<string>()
+        }).ToList();
+
+        var migration = ToolKinds.All
+            .Select(tool => new { Tool = tool, Files = MigrationPlanner.FilesFor(tool) })
+            .Where(entry => entry.Files.Count > 0)
+            .ToList();
 
         if (args.Json)
         {
@@ -1658,15 +2374,35 @@ internal static class Commands
                     markers = pair.Value,
                     suffixMarkers = pair.Key == Ecosystem.DotNet ? MarkerCatalog.ProjectFileSuffixes : []
                 }),
-                tools = ToolKinds.All.Select(tool => new
-                {
-                    tool = ToolKinds.Display(tool),
-                    ecosystem = ToolKinds.DisplayEcosystem(ToolKinds.EcosystemOf(tool))
-                }),
+                tools,
                 managers = InstallPlanner.Managers.ToDictionary(
                     pair => ToolKinds.Display(pair.Key),
                     pair => pair.Value.Select(name => new { name, available = InstallPlanner.IsAvailable(name) })),
                 parsers,
+                migration = migration.Select(entry => new
+                {
+                    tool = ToolKinds.Display(entry.Tool),
+                    files = entry.Files
+                }),
+                plugins = pluginCatalog.Manifests.Select(manifest => new
+                {
+                    id = manifest.Id,
+                    tool = ToolKinds.Display(manifest.Tool),
+                    displayName = manifest.DisplayName,
+                    description = manifest.Description ?? "",
+                    manager = manifest.Manager,
+                    roots = manifest.Roots,
+                    installable = manifest.Install is not null,
+                    manifest = manifest.SourcePath
+                }),
+                pluginDiagnostics = pluginCatalog.Diagnostics.Select(diagnostic => new
+                {
+                    severity = diagnostic.Severity.ToString().ToLowerInvariant(),
+                    code = diagnostic.Code,
+                    message = diagnostic.Message,
+                    file = diagnostic.FilePath,
+                    line = diagnostic.Line
+                }),
                 resolutions = Enum.GetNames<ResolutionStatus>(),
                 constraintKinds = Enum.GetNames<Core.Constraints.ConstraintKind>()
             });
@@ -1694,15 +2430,34 @@ internal static class Commands
 
         Out.Line();
 
-        var byEcosystem = ToolKinds.All
-            .GroupBy(ToolKinds.EcosystemOf)
-            .OrderBy(group => group.Key);
-
-        Out.Line("  " + Out.BoldText("tools") + Out.DimText("  installed versions are discovered and matched"));
-        foreach (var group in byEcosystem)
+        Out.Line("  " + Out.BoldText("tools") + Out.DimText("  inventoried and managed tools are tracked; advisory tools are declared in project files only"));
+        Out.Line("    " + Out.BoldText("inventoried") + Out.DimText("  installed versions are discovered and matched"));
+        foreach (var group in inventoriedTools.GroupBy(ToolKinds.EcosystemOf).OrderBy(group => group.Key))
         {
-            WriteWrapped("    " + ToolKinds.DisplayEcosystem(group.Key).PadRight(10) + "  ",
-                string.Join(" · ", group.Select(ToolKinds.Display)), new string(' ', 16));
+            WriteWrapped("      " + ToolKinds.DisplayEcosystem(group.Key).PadRight(10) + "  ",
+                string.Join(" · ", group.OrderBy(ToolKinds.Display).Select(ToolKinds.Display)), new string(' ', 18));
+        }
+
+        if (managedTools.Any(tool => !inventoriedTools.Contains(tool)))
+        {
+            Out.Line();
+            Out.Line("    " + Out.BoldText("managed") + Out.DimText("  driven by an install manager"));
+            foreach (var group in managedTools
+                         .Where(tool => !inventoriedTools.Contains(tool))
+                         .GroupBy(ToolKinds.EcosystemOf)
+                         .OrderBy(group => group.Key))
+            {
+                WriteWrapped("      " + ToolKinds.DisplayEcosystem(group.Key).PadRight(10) + "  ",
+                    string.Join(" · ", group.OrderBy(ToolKinds.Display).Select(ToolKinds.Display)), new string(' ', 18));
+            }
+        }
+
+        Out.Line();
+        Out.Line("    " + Out.BoldText("advisory") + Out.DimText("  declared in project files only; not inventoried or installed"));
+        foreach (var group in advisoryTools.GroupBy(ToolKinds.EcosystemOf).OrderBy(group => group.Key))
+        {
+            WriteWrapped("      " + ToolKinds.DisplayEcosystem(group.Key).PadRight(10) + "  ",
+                string.Join(" · ", group.OrderBy(ToolKinds.Display).Select(ToolKinds.Display)), new string(' ', 18));
         }
 
         Out.Line();
@@ -1723,13 +2478,10 @@ internal static class Commands
 
         Out.Line();
         Out.Line("  " + Out.BoldText("migration") + Out.DimText("  files `devtools migrate` can rewrite"));
-        foreach (var tool in new[] { ToolKind.Node, ToolKind.Python, ToolKind.Jdk, ToolKind.Ruby, ToolKind.DotNetSdk })
+        foreach (var entry in migration)
         {
-            var files = MigrationPlanner.FilesFor(tool);
-            if (files.Count == 0) continue;
-
-            WriteWrapped("    " + ToolKinds.Display(tool).PadRight(10) + "  ",
-                string.Join(" · ", files), new string(' ', 16));
+            WriteWrapped("    " + ToolKinds.Display(entry.Tool).PadRight(10) + "  ",
+                string.Join(" · ", entry.Files), new string(' ', 16));
         }
 
         Out.Line();
@@ -1743,6 +2495,26 @@ internal static class Commands
         Out.Line();
         Out.Line("  " + Out.BoldText("outcomes") + Out.DimText("  " +
                  string.Join(" · ", Enum.GetNames<ResolutionStatus>().Select(ToKebab))));
+
+        if (pluginCatalog.Manifests.Count > 0 || pluginCatalog.Diagnostics.Count > 0)
+        {
+            Out.Line();
+            Out.Line("  " + Out.BoldText("plugins") + Out.DimText("  user-supplied TOML manifests, not built-in inventory"));
+            foreach (var diagnostic in pluginCatalog.Diagnostics)
+                Out.Line("    " + Out.YellowText("⚠ ") + diagnostic.Message +
+                         (diagnostic.FilePath is null ? "" : Out.DimText("  (" + diagnostic.FilePath +
+                             (diagnostic.Line is > 0 ? ":" + diagnostic.Line : "") + ")")));
+            foreach (var manifest in pluginCatalog.Manifests)
+            {
+                var details = new List<string> { manifest.DisplayName, "tool " + ToolKinds.Display(manifest.Tool) };
+                if (manifest.Description is { Length: > 0 } description) details.Add(description);
+                if (manifest.Install is not null) details.Add("install template");
+                if (manifest.Pin is not null) details.Add("pin hint");
+                if (manifest.Activate is not null) details.Add("activate hint");
+                Out.Line("    " + Out.BoldText(manifest.Id) + "  " + Out.DimText(string.Join(" · ", details)));
+            }
+        }
+
         Out.Line();
         return 0;
     }
@@ -1802,26 +2574,33 @@ internal static class Commands
         Out.Line();
         Out.Line("  " + Out.DimText("DISCOVERY"));
         Out.Line("    devtools scan [roots…]        scan configured roots and build the index");
+        Out.Line("      --retry-root PATH           rescan one indexed root and retain the other roots");
         Out.Line("      --depth N                   maximum depth below a root (default 12)");
         Out.Line("      --measure                   also measure project + artifact size");
         Out.Line("      --no-inventory              skip toolchain discovery");
         Out.Line("      --json                      machine-readable output");
+        Out.Line("    devtools watch [roots.]       foreground: debounce marker changes and rescan (Ctrl+C stops)");
         Out.Line();
         Out.Line("  " + Out.DimText("DIAGNOSIS"));
         Out.Line("    devtools list                 all projects with toolchain status");
         Out.Line("      --tool node --ecosystem java --status missing");
         Out.Line("      --framework spring-boot     projects declaring a framework");
+        Out.Line("      --tag <tag>                 projects labelled with a tag");
         Out.Line("      --stale 180                 not touched in 180 days");
         Out.Line("    devtools show <path|name>     requirement-by-requirement detail");
         Out.Line("      --explain                   where every version came from");
         Out.Line("    devtools doctor [path]        machine (or project) health");
         Out.Line("    devtools toolchains           every installed toolchain");
         Out.Line("    devtools frameworks           frameworks your projects declare");
-        Out.Line("    devtools audit PATH           known vulnerabilities in a project's locked npm and Cargo dependencies (contacts osv.dev)");
+        Out.Line("    devtools audit PATH           known vulnerabilities in a project's locked dependencies (contacts osv.dev)");
         Out.Line("    devtools eol [--refresh]      end-of-life status of installed toolchains (--refresh contacts endoflife.date)");
         Out.Line("    devtools verify-toolchain <path> [--yes]   verify an unpacked installation");
         Out.Line("    devtools ignore <path>        hide a project from lists and plans");
         Out.Line("    devtools unignore <path>      show an ignored project again");
+        Out.Line("    devtools tag <path> --add <tag> | --remove <tag>   label a project; list --tag filters by it");
+        Out.Line("    devtools note <path> --set <text> | --clear        attach or clear a project note");
+        Out.Line("    devtools override <path> --tool <tool> --version <v> | --clear");
+        Out.Line("                                  set or clear a manual version override above pin files");
         Out.Line("    devtools environments         list the local and available WSL environments");
         Out.Line("      --load DISTRO [--scan --yes]   load or rescan a WSL index");
         Out.Line("      --unused                    only versions no project uses");
@@ -1833,20 +2612,37 @@ internal static class Commands
         Out.Line("    devtools shell [path]         open a shell with that environment");
         Out.Line("    devtools install              plan missing toolchains (dry run)");
         Out.Line("      --apply --yes               execute the plan");
+        Out.Line("    devtools sync [LOCKFILE] [--check] [--json]   compare an exported lockfile with this index (default devtools.lock)");
+        Out.Line("      --apply --yes --plan TOKEN  install lockfile toolchains and migrate existing native pins");
         Out.Line("    devtools changes [--json]     projects added, removed or changed since the previous scan");
-        Out.Line("    devtools outdated [--refresh] installed toolchains with a newer release (--refresh contacts endoflife.date)");
+        Out.Line("    devtools outdated [--refresh] [--projects|--sdk]  installed toolchains with a newer release; --projects lists the projects that use them; --sdk shows .NET SDK patch status from `dotnet sdk check`");
         Out.Line("    devtools update [--tool NAME] [--outdated-only] [--refresh]   plan toolchain updates (dry run)");
         Out.Line("      --apply --yes --plan TOKEN  execute the plan (see docs/UPDATING.md)");
         Out.Line("    devtools prune              plan artifact cleanup (dry run)");
         Out.Line("      --project PATH --artifact NAME --older-than DAYS --measure");
         Out.Line("      --apply --yes --plan TOKEN  move the reviewed targets to trash");
+        Out.Line("      --toolchains [--force --projects NAME[,NAME]]");
+        Out.Line("                                  plan unused toolchain removal through owning managers");
+        Out.Line("      --apply --yes --plan TOKEN  run the reviewed uninstalls; others stay manual");
+        Out.Line("    devtools pin --tool <tool> --version <v> [PATH]   create or update one project's native pin file (dry run)");
+        Out.Line("      --apply --yes --plan TOKEN  write the reviewed pin file");
+        Out.Line("    devtools default --tool <tool> --version <v> [--path P]   make one installed toolchain its manager's global default (dry run)");
+        Out.Line("      --apply --yes --plan TOKEN  run the reviewed set-default command");
+        Out.Line("      supported: node · deno · python · jdk · ruby · dotnet · rust");
+        Out.Line("    devtools clean-cache        plan package cache cleanup (opt-in, off by default)");
+        Out.Line("      --json                      machine-readable plan and measured sizes");
+        Out.Line("      --apply --yes --plan TOKEN  run the reviewed cache steps (never part of prune)");
+        Out.Line("    devtools undo <plan-id>      review reversing a recent plan (dry run)");
+        Out.Line("      --list                      recent undoable audit plan ids (--json for scripts)");
+        Out.Line("      --apply --yes --plan TOKEN  restore backups/trash or run documented inverse commands");
         Out.Line("    devtools migrate <tool>       rewrite version pins across projects");
         Out.Line("      --to 24 [--from 18] [--diff] [--apply --yes]");
         Out.Line("      --include-ranges            also rewrite engines/requires ranges");
         Out.Line();
         Out.Line("  " + Out.DimText("OTHER"));
         Out.Line("    devtools support              everything this build detects and manages");
-        Out.Line("    devtools export --format mise|sdkmanrc|lock");
+        Out.Line("    devtools export --format mise|tool-versions|sdkmanrc|lock");
+        Out.Line("      tool-versions and mise with --project PATH write one project's file");
         Out.Line("    devtools roots add|remove|list");
         Out.Line("    devtools version");
         Out.Line();
@@ -1861,6 +2657,12 @@ internal static class Commands
         Out.Line(Out.DimText("run 'devtools help'"));
         return 2;
     }
+
+    private static int RequireScan(Args args) =>
+        args.Json ? Refuse(args, "No index yet; run devtools scan.") : RequireScan();
+
+    private static int Usage(Args args, string usage) =>
+        args.Json ? Refuse(args, "usage: " + usage) : Usage(usage);
 
     private static int RequireScan()
     {

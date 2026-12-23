@@ -1,3 +1,4 @@
+using System.Text;
 using DevTools.Core.Model;
 using DevTools.Providers;
 using Xunit;
@@ -7,6 +8,11 @@ namespace DevTools.Tests;
 public sealed class PackageOwnershipTests
 {
     private static PackageOwner? FromPath(string path) => PackageOwnership.FromPath(path, _ => false);
+
+    private const string WingetListOutput =
+        "Name         Id                      Version Source\r\n" +
+        "----------------------------------------------------\r\n" +
+        "RipGrep MSVC BurntSushi.ripgrep.MSVC 16.0.0  winget\r\n";
 
     [Theory]
     [InlineData("/opt/homebrew/Cellar/node/22.1.0/bin/node", "brew", "node")]
@@ -60,6 +66,106 @@ public sealed class PackageOwnershipTests
     [Fact]
     public void AnUnmanagedPathIsNotClaimedByAnyone() =>
         Assert.Null(FromPath(@"C:\Program Files\nodejs\node.exe"));
+
+    [Theory]
+    [InlineData("BurntSushi.ripgrep.MSVC_Microsoft.Winget.Source_8wekyb3d8bbwe", "BurntSushi.ripgrep.MSVC")]
+    [InlineData("DenoLand.Deno_Microsoft.Winget.Source_8wekyb3d8bbwe", "DenoLand.Deno")]
+    [InlineData("Python.Python.3.12_winget_8wekyb3d8bbwe", "Python.Python.3.12")]
+    public void WingetPackageIdsComeOnlyFromTheStructuredPackageFolder(string folder, string packageId) =>
+        Assert.Equal(packageId, PackageOwnership.ParseWingetPackageFolder(folder));
+
+    [Theory]
+    [InlineData("Python")]
+    [InlineData("Python.Python.3.12")]
+    [InlineData("NoDotId_Microsoft.Winget.Source_8wekyb3d8bbwe")]
+    [InlineData("Python.Python.3.12_Microsoft.Winget.Source")]
+    [InlineData("Python.Python.3.12_Microsoft.Winget.Source_short")]
+    [InlineData("Tool_Microsoft.Winget.Source_8wekyb3d8bbwe")]
+    public void AmbiguousOrVagueWingetFoldersGiveNoPackageId(string folder) =>
+        Assert.Null(PackageOwnership.ParseWingetPackageFolder(folder));
+
+    [Fact]
+    public void AWingetPackagesFolderIsOwnedByWinget() =>
+        Assert.Equal(new PackageOwner("winget", "DenoLand.Deno"),
+            FromPath(@"C:\Users\Me\AppData\Local\Microsoft\WinGet\Packages\DenoLand.Deno_Microsoft.Winget.Source_8wekyb3d8bbwe\deno.exe"));
+
+    [Fact]
+    public void AVagueFolderUnderWingetPackagesIsNotClaimed() =>
+        Assert.Null(FromPath(@"C:\Users\Me\AppData\Local\Microsoft\WinGet\Packages\Deno\deno.exe"));
+
+    [Fact]
+    public void AWingetLinkNameAloneDoesNotIdentifyThePackage() =>
+        Assert.Null(FromPath(@"C:\Users\Me\AppData\Local\Microsoft\WinGet\Links\deno.exe"));
+
+    [Fact]
+    public void AWingetLinkIsFollowedToItsPackageFolder()
+    {
+        const string link = @"C:\Users\Me\AppData\Local\Microsoft\WinGet\Links\deno.exe";
+        const string target = @"C:\Users\Me\AppData\Local\Microsoft\WinGet\Packages\DenoLand.Deno_Microsoft.Winget.Source_8wekyb3d8bbwe\deno.exe";
+        Assert.Equal(new PackageOwner("winget", "DenoLand.Deno"),
+            PackageOwnership.FromPath(link, _ => false, _ => target));
+    }
+
+    [Fact]
+    public void AWingetLinkToAVagueTargetIsNotClaimed()
+    {
+        const string link = @"C:\Users\Me\AppData\Local\Microsoft\WinGet\Links\deno.exe";
+        Assert.Null(PackageOwnership.FromPath(link, _ => false,
+            _ => @"C:\Users\Me\AppData\Local\Microsoft\WinGet\Packages\Deno\deno.exe"));
+    }
+
+    [Fact]
+    public void WingetListIdsComeFromTheEnglishIdColumn() =>
+        Assert.Equal(["BurntSushi.ripgrep.MSVC"], PackageOwnership.ParseWingetList(WingetListOutput));
+
+    [Fact]
+    public void WingetListWithMultipleRowsReadsEachId()
+    {
+        var header = "Name".PadRight(13) + "Id".PadRight(24) + "Version".PadRight(8) + "Source";
+        var output = header + "\r\n" +
+                     new string('-', header.Length) + "\r\n" +
+                     "RipGrep MSVC ".PadRight(13) + "BurntSushi.ripgrep.MSVC".PadRight(24) + "16.0.0".PadRight(8) + "winget\r\n" +
+                     "Deno".PadRight(13) + "DenoLand.Deno".PadRight(24) + "2.9.9".PadRight(8) + "winget\r\n";
+        Assert.Equal(["BurntSushi.ripgrep.MSVC", "DenoLand.Deno"], PackageOwnership.ParseWingetList(output));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("Some warning, no table here\r\n")]
+    [InlineData("Nom          Id                      Version Source\r\n")]
+    public void UnrecognisedWingetListOutputGivesNoIds(string output) =>
+        Assert.Empty(PackageOwnership.ParseWingetList(output));
+
+    [Fact]
+    public void WingetOwnershipIsConfirmedByAnExactWingetListRow()
+    {
+        var runner = new FakeRunner(WingetListOutput);
+        var owner = PackageOwnership.ConfirmWinget("BurntSushi.ripgrep.MSVC", runner, _ => @"C:\winget.exe");
+        Assert.Equal(new PackageOwner("winget", "BurntSushi.ripgrep.MSVC"), owner);
+        Assert.Equal(["--id", "BurntSushi.ripgrep.MSVC", "-e"], runner.Arguments!.Skip(1).Take(3));
+    }
+
+    [Fact]
+    public void WingetListWithoutTheExactIdDoesNotConfirm()
+    {
+        var runner = new FakeRunner(WingetListOutput);
+        Assert.Null(PackageOwnership.ConfirmWinget("DenoLand.Deno", runner, _ => @"C:\winget.exe"));
+    }
+
+    [Fact]
+    public void AFailedWingetQueryDoesNotConfirm()
+    {
+        var runner = new FakeRunner(WingetListOutput, exitCode: 1);
+        Assert.Null(PackageOwnership.ConfirmWinget("BurntSushi.ripgrep.MSVC", runner, _ => @"C:\winget.exe"));
+    }
+
+    [Fact]
+    public void MissingWingetDoesNotConfirmOrRunACommand()
+    {
+        var runner = new FakeRunner(WingetListOutput);
+        Assert.Null(PackageOwnership.ConfirmWinget("BurntSushi.ripgrep.MSVC", runner, _ => null));
+        Assert.Null(runner.Arguments);
+    }
 
     [Theory]
     [InlineData("nodejs:amd64: /usr/bin/node\n", "nodejs")]
@@ -126,6 +232,17 @@ public sealed class PackageOwnershipTests
         Assert.Contains(expected, step.Hint);
     }
 
+    [Fact]
+    public void AWingetOwnedToolGetsTheElevatedWingetUpgradeAsAManualStep()
+    {
+        var toolchain = new Toolchain { Tool = ToolKind.Deno, Version = "2.9.9", Path = "/x", Manager = "system" };
+        var step = UpdatePlanner.OwnedStep(toolchain, "Deno", new PackageOwner("winget", "DenoLand.Deno"));
+        Assert.True(step.Manual);
+        Assert.Null(step.FileName);
+        Assert.Contains("elevated shell", step.Hint);
+        Assert.Contains("winget upgrade --id DenoLand.Deno -e --silent --accept-package-agreements --accept-source-agreements --disable-interactivity", step.Hint);
+    }
+
     [Theory]
     [InlineData("Python311", "3.11")]
     [InlineData("Python313", "3.13")]
@@ -133,4 +250,26 @@ public sealed class PackageOwnershipTests
     [InlineData("3.11", null)]
     public void PythonInstallFolderNamesAreReadAsMajorDotMinor(string folder, string? version) =>
         Assert.Equal(version, PythonInstallFolders.Parse(folder));
+
+    private sealed class FakeRunner : IProcessRunner
+    {
+        private readonly string _output;
+        private readonly int _exitCode;
+
+        public FakeRunner(string output, int exitCode = 0)
+        {
+            _output = output;
+            _exitCode = exitCode;
+        }
+
+        public IReadOnlyList<string>? Arguments { get; private set; }
+
+        public ProcessResult Run(string fileName, IReadOnlyList<string> arguments, TimeSpan timeout,
+            string? workingDirectory = null, IReadOnlyDictionary<string, string>? environment = null, Encoding? outputEncoding = null,
+            CancellationToken cancellationToken = default)
+        {
+            Arguments = arguments;
+            return new ProcessResult { ExitCode = _exitCode, StdOut = _output };
+        }
+    }
 }

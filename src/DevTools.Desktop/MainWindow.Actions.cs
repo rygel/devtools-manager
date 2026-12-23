@@ -36,17 +36,23 @@ public sealed partial class MainWindow
         var diskProjects = Machines().SelectMany(machine => machine.View.Snapshot.Projects
             .Where(p => p.State == ProjectState.Active).Select(p => (Project: p, Machine: machine))).ToList();
         var largest = diskProjects.Max(x => x.Project.SizeBytes) ?? 0;
-        _disk.ItemsSource = diskProjects.OrderByDescending(x => x.Project.SizeBytes).Select(x =>
+        _allDiskRows = diskProjects.OrderByDescending(x => x.Project.SizeBytes).Select(x =>
         {
             var p = x.Project;
             var plain = $"[{x.Machine.View.Snapshot.EnvironmentName}] {p.DisplayName}  ·  {FormatBytes(p.SizeBytes)}  ·  artifacts {FormatBytes(p.ArtifactBytes)}{(p.Stale ? "  ·  stale scan" : "")}\n{p.Path}";
             return new DiskRow(p, x.Machine.View, x.Machine.IsWsl, largest > 0 ? (p.SizeBytes ?? 0) / (double)largest : 0, plain);
         }).ToArray();
+        PopulateDisk();
+        RenderToolchainsAndCaches();
         _cleanupTargets.ItemsSource = Array.Empty<CleanupRow>();
+        RefreshEnvironmentChoices();
+        PopulateDashboard();
+        PopulateActivity();
         SetNavigation();
         ShowProject();
         ShowTool();
         ShowDisk();
+        UpdateOutdatedCount();
     }
 
     private static string LocalName(MachineView view) => view.Snapshot.EnvironmentName == "Unknown" ? "Local" : view.Snapshot.EnvironmentName;
@@ -75,6 +81,8 @@ public sealed partial class MainWindow
     private void PopulateProjects()
     {
         var query = _search.Text?.Trim() ?? "";
+        var selected = _projects.SelectedItem as ProjectRow;
+        var selectedKey = selected is null ? null : ProjectKey(selected);
         var rows = Machines().SelectMany(machine => machine.View.Projects.Where(p => p.Project.State == ProjectState.Active)
             .Where(p => _problemsOnly.IsChecked != true || p.HasProblems)
             .Where(p => query.Length == 0 || (p.Project.DisplayName + " " + p.Project.Path + " " + string.Join(" ", p.Project.Ecosystems) + " " + string.Join(" ", p.Project.Frameworks.Select(f => f.Name)))
@@ -85,12 +93,19 @@ public sealed partial class MainWindow
                 var status = project.Stale ? "stale scan" : project.Incomplete ? "incomplete" : project.HasCiDrift ? "CI drift" : p.HasProblems ? "needs attention" : "ok";
                 return new ProjectRow(p, machine.View, machine.IsWsl, status);
             })).ToArray();
+        _bulkRowsByKey.Clear();
+        foreach (var row in rows) _bulkRowsByKey[ProjectKey(row)] = row;
+        if (_bulkSelectedKeys.RemoveWhere(key => !_bulkRowsByKey.ContainsKey(key)) > 0)
+            InvalidateBulkPlans();
         _projects.ItemsSource = rows;
+        if (selectedKey is not null && _bulkRowsByKey.TryGetValue(selectedKey, out var restored))
+            _projects.SelectedItem = restored;
         _projectCount.Text = rows.Length.ToString("N0") + (rows.Length == 1 ? " project" : " projects");
         _projectsEmpty.Text = _view is null && _wslViews.Count == 0
             ? "No projects yet. Add scan roots in Settings, then press Scan roots."
             : "No projects match the current filters.";
         _projectsEmpty.IsVisible = rows.Length == 0;
+        UpdateBulkPanel();
     }
 
     /// <summary>Folder, terminal and editor shortcuts act on a local path, so they are off for projects inside WSL.</summary>
@@ -190,7 +205,7 @@ public sealed partial class MainWindow
             if (choice.Distribution is null)
             {
                 var token = _installCancellation.Token;
-                var result = await Task.Run(() => InstallExecution.Apply(_store, choice.Step.Tool, choice.Step.Version, choice.Step.Plan, token));
+                var result = await Task.Run(() => InstallExecution.Apply(_store, choice.Step.Tool, choice.Step.Version, confirmed: true, choice.Step.Plan, cancellationToken: token));
                 _status.Text = result.Error ?? string.Join("; ", result.Items.Select(item => item.Message));
             }
             else
@@ -269,7 +284,7 @@ public sealed partial class MainWindow
             var targets = await Task.Run(() => ArtifactCleanup.Plan([selected.Project], selected.Project.Path,
                 measure: true, cancellationToken: _shutdown.Token));
             var rows = targets.Select(target => MakeCleanup(target, null, selected.Project.Path, null,
-                target.Directory, target.SizeBytes, !ArtifactCleanup.HasUnsafePath(target.Directory))).ToArray();
+                target.Directory, target.SizeBytes, !PathSafety.HasLink(target.Directory))).ToArray();
             _cleanupTargets.ItemsSource = rows;
             _status.Text = rows.Length == 0 ? "No cleanup targets found." : "Select a target to move it to trash. Sizes are logical file bytes.";
         }
@@ -278,7 +293,7 @@ public sealed partial class MainWindow
         { _status.Text = "Cleanup inspection failed: " + ex.Message; }
     }
 
-    private static CleanupRow MakeCleanup(ArtifactTarget? local, WslCleanupTarget? remote, string projectPath, string? distribution,
+    private static CleanupRow MakeCleanup(ArtifactTarget? local, CliCleanupTarget? remote, string projectPath, string? distribution,
         string path, long? bytes, bool available)
     {
         var size = bytes is null ? "size unavailable" : FormatBytes(bytes);
@@ -308,7 +323,7 @@ public sealed partial class MainWindow
             {
                 var token = ArtifactCleanup.Fingerprint([target]);
                 var result = await Task.Run(() => CleanupExecution.Apply(_store, target.Project.Path, null,
-                    Path.GetFileName(target.Directory), token));
+                    Path.GetFileName(target.Directory), confirmed: true, token));
                 if (result.Items.Any(item => item.Moved)) LoadSnapshot();
                 _status.Text = (result.Error ?? string.Join(" ", result.Items.Select(item => item.Message))) +
                     (result.Succeeded ? " Rescan to refresh disk measurements." : "");

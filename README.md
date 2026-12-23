@@ -14,9 +14,12 @@ dotnet run --project src/DevTools.Desktop   open the desktop app
 
 C# / .NET 10. Windows, macOS, Linux. The desktop app uses Avalonia 12 and does not require a browser.
 
-**`devtools support` prints the authoritative version of everything below** — it is generated
-from the same marker catalogue, parser list and manager table the scanner uses, so the
-documentation cannot drift from the code.
+**`devtools support` prints the authoritative version of everything below** — its markers,
+parsers and manager table come from the same catalogues the scanner uses, its tool categories
+from the registered inventory providers and install managers, and its migration list from
+`MigrationPlanner.FilesFor`, so the documentation cannot drift from the code. User-supplied
+declarative provider manifests are listed separately under `plugins` and never count as
+compiled-in inventory; see [docs/PROVIDERS.md](docs/PROVIDERS.md).
 
 > For the full picture — including which ecosystems are only *detected* and which are not
 > supported at all — see **[ECOSYSTEMS.md](ECOSYSTEMS.md)**.
@@ -53,11 +56,27 @@ Existing binaries in `dist/` predate the desktop replacement and have not been r
 | **PHP** | ✅ 1 marker | php |
 | **Dart / Flutter** | ✅ 1 marker | dart |
 | **Elixir** | ✅ 2 markers | elixir |
-| **Scala** | ✅ 2 markers | scala |
+| **Scala** | ✅ 2 markers | scala (sbt advisory in a Scala project) |
 | **Zig** | ✅ 3 markers | zig |
-| **Terraform** | ✅ 5 markers | terraform |
+| **Terraform** | ✅ 4 markers | terraform |
 | **Julia** | ✅ 2 markers | julia |
-| **C / C++** | ✅ 6 markers | cmake, meson, conan |
+| **C / C++** | ✅ 7 markers | cmake, meson, conan (xmake advisory) |
+| **Bazel** | ✅ 4 markers | bazel (advisory; not inventoried) |
+| **Pants** | ✅ 1 marker | pants (advisory; not inventoried) |
+| **Mill** | ✅ 4 markers | mill (advisory; not inventoried) |
+| **Clojure** | ✅ 2 markers | leiningen (advisory; not inventoried) |
+| **Swift** | ✅ 3 markers | swift |
+| **Crystal** | ✅ 2 markers | crystal (advisory) |
+| **Gleam** | ✅ 1 marker | gleam |
+| **Nim** | ✅ 4 markers | nim |
+| **R** | ✅ 3 markers | r |
+| **Pascal** | ✅ 4 markers | — (fpc, lazbuild inventoried from PATH) |
+| **Haskell** | ✅ 4 markers | — (ghc, cabal, stack inventoried from PATH) |
+| **OCaml** | ✅ 2 markers | — (ocaml inventoried from PATH) |
+| **D** | ✅ 2 markers | — (dmd inventoried from PATH) |
+| **Perl** | ✅ 4 markers | — (perl inventoried from PATH) |
+| **Lua** | ✅ 3 markers | — (lua inventoried from PATH) |
+| **Erlang** | ✅ 3 markers | erlang |
 | **Nix** | ✅ detected only | — |
 | **Containers** | ✅ detected, base image reported | — (not managed) |
 
@@ -90,6 +109,18 @@ matching is by name only — no file is opened during discovery.
 | **pants** | `pants.toml` |
 | **mill** | `build.mill` · `build.mill.scala` · `build.mill.yaml` · `.mill-version` |
 | **clojure** | `project.clj` · `deps.edn` |
+| **pascal** | `fpmake.pp` · `*.lpi` · `*.lpk` · `*.lpr` |
+| **swift** | `Package.swift` · `Package.resolved` · `.swift-version` |
+| **crystal** | `shard.yml` · `shard.lock` |
+| **gleam** | `gleam.toml` |
+| **nim** | `nim.cfg` · `config.nims` · `nimble.lock` · `*.nimble` |
+| **r** | `renv.lock` · `.Rprofile` · `*.Rproj` |
+| **haskell** | `stack.yaml` · `cabal.project` · `hie.yaml` · `*.cabal` |
+| **ocaml** | `dune-project` · `*.opam` |
+| **erlang** | `rebar.config` · `rebar.lock` · `erlang.mk` |
+| **d** | `dub.json` · `dub.sdl` |
+| **perl** | `cpanfile` · `Makefile.PL` · `Build.PL` · `.perl-version` |
+| **lua** | `.luarc.json` · `.luacheckrc` · `*.rockspec` |
 | **nix** | `flake.nix` · `shell.nix` · `devenv.nix` |
 | **container** | `Dockerfile` · `docker-compose.yml` · `docker-compose.yaml` · `compose.yaml` · `compose.yml` |
 
@@ -140,10 +171,11 @@ threshold the directory is stored as **suppressed** with the reason, never silen
 | `composer.json` → `require.php` | php | range or alternatives |
 | `pubspec.yaml` → `environment.sdk` | dart | range |
 | `mix.exs` → `elixir:` | elixir | `~> 1.15` (pessimistic, same series) |
+| `rebar.config` → `{minimum_otp_vsn, "x"}` | erlang | **floor** (`>= x`) |
 | `build.sbt` → `scalaVersion :=` | scala | exact |
 | `//> using scala` in `*.scala` | scala | exact (scala-cli) |
 | `build.gradle(.kts)` → `kotlin("jvm") version` / `id("…kotlin.jvm") version` / `kotlin_version` | kotlin | exact (partial DSL read) |
-| applied Kotlin plugin alias in `gradle/libs.versions.toml` | kotlin | literal or `[versions]` reference; partial catalog support |
+| applied plugin/library aliases in `gradle/libs.versions.toml` and settings-declared custom catalogs | kotlin, scala, jdk | literal versions, `version.ref`, rich versions via `require`, and bundles; computed references are diagnosed, not guessed |
 | `pom.xml` → `<kotlin.version>` | kotlin | exact |
 | `build.gradle(.kts)` → `org.scala-lang:scala3-library` | scala | exact (partial DSL read) |
 | `.zigversion` | zig | exact |
@@ -167,7 +199,7 @@ threshold the directory is stored as **suppressed** with the reason, never silen
 | `gleam.toml` → `gleam` | gleam | as written |
 | `*.nimble` → `requires "nim …"` | nim | as written |
 | `DESCRIPTION` → `Depends: R (…)` | r | as written |
-| `.tool-versions` / `mise.toml` / `.mise.toml` | any managed tool | asdf / mise pins |
+| `.tool-versions` / `mise.toml` / `.mise.toml` | node, pnpm, yarn, bun, deno, jdk, maven, gradle, python, uv, go, rust, ruby, php, erlang | asdf / mise pins |
 | `Dockerfile` → `FROM …jdk…` | — | informational diagnostic only |
 
 **Precedence**, highest first: user override (reserved) → version-manager pin file → build
@@ -198,12 +230,21 @@ Contradictions are reported, not resolved: `.nvmrc: 18` against `engines: >=20` 
 | **ruby** | rbenv, rvm, asdf, mise, PATH | directory name, `ruby --version` |
 | **php / dart** | PATH | `--version` |
 | **elixir** | asdf, mise, PATH | `Elixir x.y.z` from `elixir --version` |
+| **erlang** | asdf, mise, PATH | OTP version from `OTP_VERSION`/`erl`, falling back to rebar3/ERTS reporting |
 | **scala** | asdf, mise, PATH | `scala -version` |
 | **kotlin** | SDKMAN, PATH | `kotlinc -version` |
 | **zig** | zvm (`~/.zvm`), asdf, mise, PATH | directory name, `zig version` |
 | **terraform** | tfenv (`~/.tfenv/versions`), asdf, mise, PATH | `terraform version` |
 | **julia** | asdf, mise, PATH | `julia --version` |
 | **cmake / meson / conan** | PATH | `--version` |
+| **fpc / lazbuild** | PATH | `fpc -iV`, `lazbuild --version` |
+| **swift / crystal / gleam / nim / R / dmd** | PATH | the executable's `--version` output |
+| **ghc / cabal / stack** | PATH | `--numeric-version` |
+| **ocaml** | PATH | `ocaml -version` |
+| **perl / lua** | PATH | `perl -v`, `lua -v` |
+
+Bazel, Pants, xmake, Mill, sbt and Leiningen are parsed from project files as advisory
+declarations only; they are not inventoried or installed.
 
 Guarantees: every probe has a 5 s timeout, stdin closed, runs from a neutral temp directory (so
 `mvn`/`dotnet` cannot pick up project-local config), and is deduplicated by
@@ -351,29 +392,38 @@ Safety properties, all enforced in code rather than convention:
 
 | Command | Purpose |
 |---|---|
-| `devtools scan [roots…]` | build/refresh the index |
+| `devtools scan [roots…]` | build/refresh the index. Roots given here become the configured roots; `--depth`, `--follow-symlinks` and `--measure` apply to this run only, and otherwise the configured values (the desktop Settings) apply |
+| `devtools watch [roots…]` | foreground watcher: debounce marker changes and rescan (Ctrl+C stops). Each rescan holds the index lock only while it runs, so reviewed commands can apply in between |
 | `devtools list` | projects with toolchain status |
 | `devtools show <path\|name>` | requirement-by-requirement detail |
 | `devtools doctor [path]` | machine (or one project) health |
 | `devtools toolchains` | every installed toolchain |
 | `devtools export --format mise --project PATH` | that project's own declarations as a `mise.toml` (plain versions only; ranges, java and tools without a mise registry entry are listed as comments, advisory CI/engines values are ignored) |
-| `devtools audit PATH` | known vulnerabilities (osv.dev) in the project's locked dependencies from `package-lock.json` (lockfile v2/v3) and `Cargo.lock` registry crates. Running it sends each package's ecosystem, name and version to api.osv.dev and nothing else. Only lockfiles are read, because a manifest range does not say what is installed. A failed lookup is reported as incomplete, never as clean; `--strict` exits 1 on findings or an incomplete result, `--json` for scripts |
-| `devtools eol` | end-of-life status of installed toolchains from the local cache; `--refresh` fetches it from endoflife.date (the only command that contacts the network for this), `--json` for scripts |
+| `devtools audit PATH` | known vulnerabilities (osv.dev) in the project's locked dependencies from `package-lock.json` (lockfile v2/v3), `pnpm-lock.yaml`, `yarn.lock`, `Cargo.lock` registry crates, `uv.lock`/`poetry.lock`/`Pipfile.lock` PyPI packages, `Gemfile.lock` gems from rubygems.org, `composer.lock` Packagist packages and `packages.lock.json` NuGet packages. Running it sends each package's ecosystem, name and version to api.osv.dev and nothing else. Only lockfiles are read, because a manifest range does not say what is installed. A failed lookup is reported as incomplete, never as clean; `--strict` exits 1 on findings or an incomplete result, `--json` for scripts |
+| `devtools eol` | end-of-life status of installed toolchains from the local cache; `--refresh` fetches it from endoflife.date, `--json` for scripts |
 | `devtools ignore <path>` / `unignore <path>` | hide an indexed project from lists and plans, or restore it; the choice survives rescans and is written to the audit log |
+| `devtools tag <path> --add <tag>` / `--remove <tag>` | label an indexed project; tags survive rescans and moves and are written to the audit log |
+| `devtools note <path> --set <text>` / `--clear` | attach or clear a project note; notes survive rescans and moves and are written to the audit log |
+| `devtools override <path> --tool <tool> --version <v>` / `--clear` | set or clear a manual toolchain requirement that resolves above pin files; overrides survive rescans and moves and are written to the audit log |
 | `devtools verify-toolchain <path>` | preview a version probe for an unverified installation; use `--yes` to run it |
 | `devtools probe-effective <project-path> <tool>` | preview a project-directory version probe; `--yes` runs it using the current process environment |
 | `devtools environments` | list the local environment and available WSL distributions |
 | `devtools env [path]` | shell environment for a project |
 | `devtools shell [path]` | open a shell with that environment |
 | `devtools install` | plan missing toolchains (dry run) |
-| `devtools outdated` | installed toolchains with a newer release, from the local endoflife.date cache; `--refresh` fetches it, `--json` for scripts. JDK and .NET SDK installs are not compared |
+| `devtools outdated` | installed toolchains with a newer release, from the local endoflife.date cache; `--refresh` fetches it, `--json` for scripts. JDK and .NET SDK installs are not compared; `--sdk` lists .NET SDK patch status from `dotnet sdk check` instead |
 | `devtools update [--tool NAME]` | plan toolchain updates using each manager's own documented update command (dry run); `--outdated-only` keeps steps known to be outdated, `--refresh` refreshes the release data, `--apply --yes --plan TOKEN` runs them and writes each to the audit log. The desktop app has the same flow in the Toolchains page. Every command and its source is in [docs/UPDATING.md](docs/UPDATING.md) |
-| `devtools prune` | plan artifact cleanup (dry run) |
+| `devtools prune` | plan artifact cleanup (dry run); `--toolchains` plans unused toolchain removal through owning managers (global defaults and referenced versions are kept by interlock) |
+| `devtools clean-cache` | plan opt-in package-cache cleanup for npm, pnpm, Yarn, Go, Maven, Gradle, NuGet, pip and uv (dry run; measured sizes; never part of prune) |
+| `devtools pin --tool <tool> --version <v> [PATH]` | create or update one project's native pin file (dry run; `--apply --yes --plan TOKEN` writes it) |
+| `devtools default --tool <tool> --version <v> [--path P]` | make one installed toolchain its manager's global default with the manager's documented command (dry run; `--apply --yes --plan TOKEN` runs it; managers without one show the manual route) |
 | `devtools migrate <tool> --to <v>` | rewrite version pins across every project |
 | `devtools disk` | disk usage by project |
 | `devtools export` | emit `mise` / `sdkmanrc` / `lock` |
+| `devtools sync [LOCKFILE]` | compare an exported lockfile with this index (`--check` exits 1 on drift; `--apply --yes --plan TOKEN` installs and migrates existing pins) |
+| `devtools undo <plan-id>` | review/apply rollback of a previous audited plan (`--list` shows undoable plans; `--apply --yes --plan TOKEN` executes) |
 | `devtools roots add\|remove\|list` | manage scan roots |
-| `devtools support` | this catalogue, from code |
+| `devtools support` | this catalogue, from code, plus loaded declarative plugin manifests |
 | `devtools version` / `help` | |
 
 Flags:
@@ -381,7 +431,7 @@ Flags:
 | Command | Flags |
 |---|---|
 | `scan` | `--depth N` · `--measure` · `--no-inventory` · `--no-probe` · `--follow-symlinks` · `--json` |
-| `list` | `--tool` · `--ecosystem` · `--framework` · `--status missing\|ok` · `--stale DAYS` · `--limit N` · `--all` · `--json` |
+| `list` | `--tool` · `--ecosystem` · `--framework` · `--tag TAG` · `--status missing\|ok` · `--stale DAYS` · `--limit N` · `--all` · `--json` |
 | `show` | `--explain` · `--json` |
 | `doctor` | `--json` |
 | `toolchains` | `--tool` · `--unused` · `--json` |
@@ -398,11 +448,24 @@ Flags:
 Exit codes: `0` fine · `1` problems found · `2` error. `doctor` and `show` returning `1` makes
 them usable in a pre-commit hook.
 
+The commands that change the machine (`install`, `update`, `prune`, `clean-cache`, `undo`, `sync`,
+`pin`, `migrate`, `default`) share one review gate. Without `--apply` they print the plan, its token
+and the exact command that applies it, and change nothing. With `--apply` they need `--yes` and the
+`--plan TOKEN` of the current plan. With `--json`, stdout holds only JSON: the plan on a dry run, and
+on apply one result shape for every command:
+
+```json
+{ "refused": false, "succeeded": true, "error": null, "backupDirectory": "...", "items": [ ... ] }
+```
+
+`refused` is true when nothing ran (no `--yes`, a changed plan, bad arguments, no index). Null
+fields are left out. Exit codes for these commands: `0` succeeded · `1` a step failed · `2` refused.
+
 ---
 
 ## 9. Desktop app
 
-Run `dotnet run --project src/DevTools.Desktop` to open the Avalonia desktop app. It uses the same local index and scanner as the CLI. A sidebar switches between Projects, Toolchains, Disk, Migration and Supported, plus WSL on Windows. **Supported** lists every toolchain and framework this build understands by ecosystem, with the marker files that identify each ecosystem and whether a tool is found on the machine, installable, or only read from project files; it has a filter box and is generated from the same catalogues the scanner uses. **Settings** at the bottom of the sidebar opens a dialog for scan roots, excluded directory names, maximum depth, symbolic links and the disk-measurement default; these are the same values the CLI reads. Press **Scan roots** to scan. Projects, toolchains and disk usage are lists with a detail pane for the selected item. Projects and Toolchains have a search box (toolchains match tool name, version, manager or path), and Supported has a filter box. **Settings → Look up end-of-life dates** (off by default) makes the desktop app fetch each installed tool's release lines from endoflife.date in the background, cache them for 7 days in `eol-cache.json`, and show an "end of life" or "ends <date>" pill on toolchains. Only product names such as `nodejs` or `python` are requested. End-of-life data is informational and never changes a project's status. Selecting a local project shows **Open folder**, **Terminal**, **VS Code** and **Copy mise.toml** buttons; the first three are disabled when the platform has no command for them (Linux has no portable terminal launcher; VS Code needs `code` on PATH) and for projects inside WSL. The Toolchains list is grouped by tool, with a divider, icon and installed count per group (all Python together, uv together, and so on) and the newest version first within each group. Browse and filter projects with their requirements and sources visible, verify selected unverified toolchains, prepare and review installation options and migration edits, and inspect individual local or loaded WSL cleanup targets before moving one to trash. WSL actions require a current CLI inside that distribution.
+Run `dotnet run --project src/DevTools.Desktop` to open the Avalonia desktop app. It uses the same local index and scanner as the CLI. A sidebar switches between Projects, Toolchains, Disk, Migration, Supported, Dashboard and Activity, plus WSL on Windows. **Dashboard** summarizes the selected environment (projects needing attention, distinct missing toolchains, conflicting pins, reclaimable artifacts when measured, stale projects, installed toolchains, and ecosystem mix) with navigation into the filtered pages. **Activity** lists recent audit entries and scan history for the selected environment. **Supported** lists every toolchain and framework this build understands by ecosystem, with the marker files that identify each ecosystem and whether a tool is found on the machine, installable, or only read from project files; it has a filter box and is generated from the same catalogues the scanner uses. **Settings** at the bottom of the sidebar opens a dialog for scan roots, excluded directory names, maximum depth, symbolic links and the disk-measurement default; these are the same values the CLI reads. Press **Scan roots** to scan. Projects, toolchains and disk usage are lists with a detail pane for the selected item. Projects and Toolchains have a search box (toolchains match tool name, version, manager or path), and Supported has a filter box. **Settings → Look up end-of-life dates** (off by default) makes the desktop app fetch each installed tool's release lines from endoflife.date in the background, cache them for 7 days in `eol-cache.json`, and show an "end of life" or "ends <date>" pill on toolchains. Only product names such as `nodejs` or `python` are requested. End-of-life data is informational and never changes a project's status. Selecting a local project shows **Open folder**, **Terminal**, **VS Code** and **Copy mise.toml** buttons; the first three are disabled when the platform has no command for them (Linux has no portable terminal launcher; VS Code needs `code` on PATH) and for projects inside WSL. The Toolchains list is grouped by tool, with a divider, icon and installed count per group (all Python together, uv together, and so on) and the newest version first within each group. Browse and filter projects with their requirements and sources visible, verify selected unverified toolchains, prepare and review installation options and migration edits, and inspect individual local or loaded WSL cleanup targets before moving one to trash. Selecting a local project also shows its tags and note with controls that save through the same store lock and audit log as the CLI; WSL annotations are read-only in the app with a command hint. The **Disk** page has a mode selector: **Projects** shows a proportional treemap of measured project sizes with exact-byte tooltips and an unmeasured hint above the existing cleanup list, while **Toolchains & caches** shows measured toolchain sizes and the informational package-cache dry-run plan without cleaning caches (unmeasured or stale values are labelled unknown). An opt-in **Select multiple** checkbox on Projects adds per-row checkboxes and bulk migration and artifact-cleanup panels using reviewed plans and tokens; WSL projects are excluded from local bulk actions with a visible hint. A selected toolchain shows a **Set as global default** action only for managers with a documented non-interactive command (`fnm`, `rustup`, `pyenv`, `rbenv`, `asdf`, and `mise` with an explicit warning); shell-function and undocumented managers show the documented command as a manual hint instead. WSL actions require a current CLI inside that distribution.
 
 For the CLI, run `devtools install` to review the plan. Apply the displayed plan with `devtools install --apply --yes --plan <token>`. For one option, include its displayed `--tool` and `--version` and use that option's token. The plan is rechecked before a command runs; version ranges requiring a choice and shell-function managers are manual. Rescan after installation.
 
@@ -467,11 +530,11 @@ Being explicit, because "it didn't do X" should be a documented answer rather th
 - **`migrate` only rewrites declarations that already exist.** It never creates a `.nvmrc` or
   `global.json`, and it does not touch `pom.xml`, `go.mod`, `Cargo.toml`, `Dockerfile`, or CI
   workflow YAML.
-- **No file watchers.** Rescans are explicit (`devtools scan`); there is no background daemon.
+- **Watching is foreground-only.** `devtools watch` debounces marker changes and rescans; there is no background daemon or journal replay.
 - **Incomplete scans retain stale records.** Projects under unavailable roots or unreadable directories remain in the index and are marked stale until a successful rescan. Stale projects are excluded from install and prune plans.
 - **Manually unpacked installations:** scanned roots are checked for conventionally named `jdk-*`, `node-v*`, `apache-maven-*`, and `gradle-*` directories and for Java, Maven, Gradle, or Node executables in other `bin` directories. Arbitrarily named candidates have an unknown version. These entries remain unverified and cannot satisfy requirements until an explicit `verify-toolchain PATH --yes` probe. Windows batch launcher paths containing shell metacharacters are refused.
 - **No MFT/USN fast path.** The portable walk is the only mode (9 s for 141k directories, warm).
-- **No provider plugins.** Providers are compiled in; there is no TOML/WASM extension point.
+- **Provider plugins are declarative TOML manifests only.** Built-in providers stay compiled in; optional `plugins/*.toml` manifests can add version-directory or argv-probe discovery and install, update, uninstall and set-default argv templates, while `pin` and `activate` remain validated manual hints. Manifest code execution (WASM/scripts), shell command strings and network catalog lookup are not supported. See [docs/PROVIDERS.md](docs/PROVIDERS.md).
 - **No general dependency scanning.** Libraries are intentionally out of scope — this is not an SCA tool. The one exception is a short, curated list of application frameworks (see ECOSYSTEMS.md, "Frameworks"), read from the dependency sections of manifests.
 - **Frameworks are never installed or managed.** A framework is a declared dependency of a project, reported with the version the manifest states; it has no installed/missing status and does not affect exit codes. Toolchains (runtimes, compilers, package managers, build tools) are the things that are installed, resolved against requirements and managed.
 - **`deno.json` is detected and versioned through `.dvmrc`**, but Deno is not installed for you
@@ -480,10 +543,9 @@ Being explicit, because "it didn't do X" should be a documented answer rather th
 - **Containers are informational.** `FROM` lines are reported; images are never pulled or managed.
 - **WSL indexes are separate.** On Windows, the desktop app can list distributions, load an existing WSL index, and explicitly rescan its configured roots. The Linux `devtools` executable must already be installed and scanned in the distribution. Other remote roots are not supported.
 - **Environment inventories remain separate.** A scan records Windows, Linux, macOS, or the WSL distribution name; a known index from another environment is refused. Matching means a toolchain is available in that inventory, not that a normal project shell has been verified to select it.
-- **`prune --apply` uses the Windows Recycle Bin or Linux `gio trash`**, behind `--yes` and the token printed by the current dry run, and refuses unsafe paths. Repeat the same filters with `--apply --yes --plan TOKEN`; changed target lists require review. Apply is unavailable when no supported trash service is available. `--measure` reports logical file bytes for each target; unreadable targets report an unavailable size.
+- **`prune --apply` uses the Windows Recycle Bin, Linux `gio trash`, or macOS `~/.Trash`**, behind `--yes` and the token printed by the current dry run, and refuses unsafe paths. Repeat the same filters with `--apply --yes --plan TOKEN`; changed target lists require review. Apply is unavailable when no supported trash service is available. `--measure` reports logical file bytes for each target; unreadable targets report an unavailable size.
 - **Prune JSON format:** `prune --json` returns an object containing the overall `plan` and a `targets` array with per-target plan tokens and availability. Adding `--apply --yes --plan TOKEN` runs the reviewed operation and returns its results as JSON.
-- **No telemetry, no cloud, no account.** Network is touched only by `install --apply`.
-- **No `devtools sync`** from a committed lockfile — `export` writes one, nothing consumes it yet.
+- **No telemetry, no cloud, no account.** The commands that contact the network are explicit: `audit` sends package names and versions to api.osv.dev, `eol --refresh`, `outdated --refresh` and `update --refresh` fetch release data from endoflife.date, and `install --apply` / `update --apply` run the selected managers whose install or update commands use the network. The desktop app's optional end-of-life lookup also contacts endoflife.date. Dry runs, scans and migration stay local.
 
 ---
 
@@ -519,13 +581,17 @@ dotnet test tests/DevTools.Tests/DevTools.Tests.csproj
 Tests cover the constraint algebra (Java `1.8`, Maven ordering, PEP 440, unions, caret and
 tilde), .NET `rollForward` policies, every parser against in-memory fixture projects, the
 pruning policy, confidence scoring, and an end-to-end walk over a real temporary directory tree.
+A deterministic synthetic corpus (146 labelled projects plus trap layouts) gates detection
+recall/precision at 97% and exact requirement extraction; setting `DEVTOOLS_BENCH=1` additionally
+runs a generated ~24k-directory cold-scan benchmark with a 30-second budget.
 
 ## Limits worth knowing
 
 - Requirements are resolved **offline**: a Maven parent POM that is not in the local repository
   becomes `unknown`, never a network fetch.
-- The index is JSON (~1.6 MB at 3,000 projects), behind `JsonStore` if it ever needs to become
-  SQLite.
+- Durable state lives in one SQLite database (`devtools.db`, WAL mode): the latest index snapshot,
+  configuration, scan history and append-only audit log. Legacy `index.json`, `config.json` and
+  `audit.jsonl` files are imported once and renamed `*.migrated`.
 - Version detection trusts a directory name when it is unambiguous and probes the binary when it
   is not; a pathologically renamed install directory can still be misread.
 

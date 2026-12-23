@@ -69,7 +69,7 @@ public sealed class InstallPlanTests
             {
                 Requirements = [Requirement.Declared(ToolKind.Node, ">20.0.0 <22", Provenance.FileOf("package.json"))]
             }] });
-            var result = InstallExecution.Apply(store, null, null, "stale-token");
+            var result = InstallExecution.Apply(store, null, null, confirmed: true, "stale-token");
             Assert.False(result.Succeeded);
             Assert.Contains("changed", result.Error);
             Assert.Empty(store.ReadAudit());

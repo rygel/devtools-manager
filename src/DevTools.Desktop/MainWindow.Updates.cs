@@ -78,7 +78,7 @@ public sealed partial class MainWindow
             _status.Text = "Updating " + choice.Step.Tool + "; the command may download files.";
             var token = _updateCancellation.Token;
             // Only the selected step runs; its token is rechecked against the live index before anything starts.
-            var result = await Task.Run(() => UpdateExecution.Apply(_store, choice.Step.Tool, choice.Step.Plan, choice.Step.Plan, cancellationToken: token));
+            var result = await Task.Run(() => UpdateExecution.Apply(_store, choice.Step.Tool, confirmed: true, choice.Step.Plan, choice.Step.Plan, cancellationToken: token));
             _status.Text = result.Error ?? string.Join("; ", result.Items.Select(item => item.Tool + ": " + item.Message));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or OperationCanceledException)

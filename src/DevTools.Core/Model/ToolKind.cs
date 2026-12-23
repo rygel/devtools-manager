@@ -48,7 +48,8 @@ public enum ToolKind
     Ocaml,
     Dmd,
     Perl,
-    Lua
+    Lua,
+    Erlang
 }
 
 /// <summary>A language/runtime family. Used for grouping projects and for confidence scoring.</summary>
@@ -127,6 +128,7 @@ public static class ToolKinds
         ToolKind.Dmd => Ecosystem.D,
         ToolKind.Perl => Ecosystem.Perl,
         ToolKind.Lua => Ecosystem.Lua,
+        ToolKind.Erlang => Ecosystem.Erlang,
         _ => Ecosystem.Node
     };
 
@@ -169,6 +171,7 @@ public static class ToolKinds
         ToolKind.Lazarus => "lazarus",
         ToolKind.Ocaml => "ocaml",
         ToolKind.Dmd => "dmd",
+        ToolKind.Erlang => "erlang",
         _ => tool.ToString().ToLowerInvariant()
     };
 
@@ -214,6 +217,7 @@ public static class ToolKinds
         Ecosystem.Clojure => "clojure",
         Ecosystem.Pascal => "pascal",
         Ecosystem.OCaml => "ocaml",
+        Ecosystem.Erlang => "erlang",
         _ => ecosystem.ToString().ToLowerInvariant()
     };
 

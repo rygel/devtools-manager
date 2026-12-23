@@ -14,13 +14,20 @@ public sealed record ScanSummary(long Id, DateTimeOffset ScannedAt, int ProjectC
 /// <summary>A project as it was recorded in one scan. <see cref="Digest"/> changes when anything meaningful about it changes.</summary>
 public sealed record ScanProject(string Key, string Path, string Name, string State, string Digest);
 
-/// <summary>Projects added, removed, or changed between the two most recent scans.</summary>
+/// <summary>A project whose stable identity key was seen at a different path in the current scan.</summary>
+public sealed record ScanMove(string Key, string Name, string FromPath, string ToPath);
+
+/// <summary>Projects added, removed, moved, or changed between the two most recent scans.</summary>
 public sealed record ScanChanges(
     DateTimeOffset CurrentScanAt,
     DateTimeOffset? PreviousScanAt,
     IReadOnlyList<ScanProject> Added,
     IReadOnlyList<ScanProject> Removed,
-    IReadOnlyList<ScanProject> Changed);
+    IReadOnlyList<ScanProject> Changed,
+    IReadOnlyList<ScanMove> Moved)
+{
+    public IReadOnlyList<string> EnvironmentChanges { get; init; } = [];
+}
 
 /// <summary>
 /// Durable state in one SQLite database, <c>devtools.db</c>: the current index, user configuration,
@@ -55,6 +62,9 @@ public sealed class SqliteStore
             state TEXT NOT NULL,
             digest TEXT NOT NULL,
             PRIMARY KEY (scan_id, project_key));
+        CREATE TABLE IF NOT EXISTS scan_environment (
+            scan_id INTEGER PRIMARY KEY REFERENCES scans(id) ON DELETE CASCADE,
+            entries TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT NOT NULL, json TEXT NOT NULL);
         """;
 
@@ -191,26 +201,111 @@ public sealed class SqliteStore
         var current = ProjectsOf(connection, recent[0].Id);
         if (recent.Count == 1)
         {
-            return new ScanChanges(recent[0].ScannedAt, null, [], [], []);
+            return new ScanChanges(recent[0].ScannedAt, null, [], [], [], []);
         }
 
         var previous = ProjectsOf(connection, recent[1].Id);
-        var added = current.Values.Where(p => !previous.ContainsKey(p.Key)).ToList();
-        var removed = previous.Values.Where(p => !current.ContainsKey(p.Key)).ToList();
-        var changed = current.Values
-            .Where(p => previous.TryGetValue(p.Key, out var before) && before.Digest != p.Digest)
-            .ToList();
+        var moved = new List<ScanMove>();
+        var changed = new List<ScanProject>();
+        var matchedCurrent = new HashSet<string>(StringComparer.Ordinal);
+        var matchedPrevious = new HashSet<string>(StringComparer.Ordinal);
 
-        return new ScanChanges(recent[0].ScannedAt, recent[1].ScannedAt, added, removed, changed);
+        foreach (var after in current.Values)
+        {
+            if (!previous.TryGetValue(after.Key, out var before)) continue;
+
+            matchedCurrent.Add(after.Key);
+            matchedPrevious.Add(after.Key);
+
+            if (!SamePath(before.Path, after.Path))
+                moved.Add(new ScanMove(after.Key, after.Name, before.Path, after.Path));
+            else if (before.Digest != after.Digest)
+                changed.Add(after);
+        }
+
+        var addedCandidates = current.Values.Where(p => !matchedCurrent.Contains(p.Key)).ToList();
+        var removedCandidates = previous.Values.Where(p => !matchedPrevious.Contains(p.Key)).ToList();
+
+        // A key can change without the folder moving: legacy path keys migrate to remote keys,
+        // and duplicate-remote fallback can switch between path and remote keys. Reconcile only
+        // a single unambiguous same-path pair, so genuine remove+add pairs stay distinct.
+        var removedByPath = new Dictionary<string, ScanProject>(StringComparer.Ordinal);
+        var ambiguousRemovedPaths = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var project in removedCandidates)
+        {
+            var path = NormalizePathForComparison(project.Path);
+            if (!removedByPath.TryAdd(path, project)) ambiguousRemovedPaths.Add(path);
+        }
+
+        var addedPathCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var project in addedCandidates)
+        {
+            var path = NormalizePathForComparison(project.Path);
+            addedPathCounts[path] = addedPathCounts.GetValueOrDefault(path) + 1;
+        }
+
+        var consumedRemoved = new HashSet<string>(StringComparer.Ordinal);
+        var added = new List<ScanProject>();
+        foreach (var after in addedCandidates)
+        {
+            var path = NormalizePathForComparison(after.Path);
+            if (addedPathCounts[path] == 1 && removedByPath.TryGetValue(path, out var before) &&
+                !ambiguousRemovedPaths.Contains(path))
+            {
+                consumedRemoved.Add(before.Key);
+                if (before.Digest != after.Digest) changed.Add(after);
+            }
+            else
+            {
+                added.Add(after);
+            }
+        }
+
+        var removed = removedCandidates.Where(p => !consumedRemoved.Contains(p.Key)).ToList();
+        return new ScanChanges(recent[0].ScannedAt, recent[1].ScannedAt, added, removed, changed, moved)
+        {
+            EnvironmentChanges = ReadEnvironmentChanges(connection, recent[0].Id, recent[1].Id)
+        };
     }
 
-    /// <summary>Content digest of a project. Sizes, timestamps and <c>Stale</c> change without the project changing, so they are left out.</summary>
+    private static string[] ReadEnvironmentChanges(SqliteConnection connection, long currentId, long previousId)
+    {
+        if (ScalarLong(connection, "SELECT count(*) FROM sqlite_master WHERE name = 'scan_environment'") == 0)
+            return [];
+
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT entries FROM scan_environment WHERE scan_id = $id";
+        var id = command.Parameters.AddWithValue("$id", currentId);
+        var current = command.ExecuteScalar() as string;
+        id.Value = previousId;
+        var previous = command.ExecuteScalar() as string;
+        if (current is null || previous is null) return [];
+
+        var before = JsonSerializer.Deserialize<string[]>(previous, Options) ?? [];
+        var after = JsonSerializer.Deserialize<string[]>(current, Options) ?? [];
+        return after.Except(before, StringComparer.Ordinal).Order(StringComparer.Ordinal).Select(value => "+ " + value)
+            .Concat(before.Except(after, StringComparer.Ordinal).Order(StringComparer.Ordinal).Select(value => "- " + value))
+            .ToArray();
+    }
+
+    private static string NormalizePathForComparison(string path)
+    {
+        var normalized = path.Replace('\\', '/').TrimEnd('/');
+        return OperatingSystem.IsWindows() ? normalized.ToLowerInvariant() : normalized;
+    }
+
+    private static bool SamePath(string left, string right) =>
+        string.Equals(NormalizePathForComparison(left), NormalizePathForComparison(right), StringComparison.Ordinal);
+
+    /// <summary>
+    /// Content digest of a project. Sizes, timestamps and <c>Stale</c> change without the project
+    /// changing, and identity/location (<c>Key</c>, <c>Path</c>) are compared separately for
+    /// moves and legacy key migration, so they are left out.
+    /// </summary>
     public static string ProjectDigest(ProjectRecord project)
     {
         var identity = new
         {
-            project.Key,
-            project.Path,
             project.Name,
             project.State,
             project.GitRemote,
@@ -368,6 +463,14 @@ public sealed class SqliteStore
             ("$projects", snapshot.Projects.Count),
             ("$toolchains", snapshot.Toolchains.Count));
         var scanId = ScalarLong(connection, "SELECT last_insert_rowid()");
+        var environment = snapshot.Toolchains.Where(tool => !tool.Stale)
+            .Select(tool => $"Toolchain {ToolKinds.Display(tool.Tool)} {tool.Version} at {tool.Path}")
+            .Concat(snapshot.Projects.Where(project => project.State == ProjectState.Active)
+                .SelectMany(project => project.Requirements.Select(requirement =>
+                    $"Requirement {project.DisplayName} [{project.Key}]: {ToolKinds.Display(requirement.Tool)} {requirement.Raw}")))
+            .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+        Run(connection, "INSERT INTO scan_environment (scan_id, entries) VALUES ($scan, $entries)",
+            ("$scan", scanId), ("$entries", JsonSerializer.Serialize(environment, Options)));
 
         foreach (var project in snapshot.Projects)
         {

@@ -13,8 +13,8 @@ Regenerate the machine-readable version any time with `devtools support --json`.
 
 | Tier | Meaning | What you see in the scan |
 |---|---|---|
-| **1. Resolved** | Marker detected → requirement extracted → matched against installed toolchains → installable | A toolchain row with a ✔ / ✘ |
-| **2. Detected** | Project recognised and tagged with an ecosystem, but no version requirement exists | An ecosystem count, no toolchain row |
+| **1. Resolved** | Marker detected → requirement extracted → matched against installed toolchains, or shown as an advisory declaration for a tool that is not inventoried | A toolchain row with a ✔ / ✘, or an advisory requirement |
+| **2. Detected** | Project recognised and tagged with an ecosystem, but no version requirement is extracted | An ecosystem count, no requirement (a PATH-installed toolchain may still be inventoried) |
 | **3. Unknown** | Not detected at all | Nothing |
 
 Tier 2 exists on purpose. A marker without a matching tool and parser is a promise the tool
@@ -23,16 +23,19 @@ exactly the bug that was fixed for PHP and Dart, and again for Deno.
 
 ---
 
-## Tier 1 — fully resolved and managed
+## Tier 1 — detected and versioned
 
-26 tools across 18 ecosystems.
+47 tool kinds across 34 marker ecosystems are recognised. 41 have an inventory provider in
+`ToolchainInventory.CreateDefault()`; the other six — bazel, pants, xmake, mill, sbt and
+leiningen — are advisory declarations only and are not inventoried or installed. 23 tools have
+an entry in `InstallPlanner.ManagerPreference` (some only produce manual hints).
 
 | Ecosystem | Detection | Requirement syntax | Toolchains |
 |---|---|---|---|
 | **node** | `.nvmrc` `.node-version` `package.json` lockfiles | `18` `18.20.2` `lts/iron` `lts/*` `>=18 <21` | nvm-windows, nvm, fnm, volta, asdf, mise, system |
 | **npm** | `engines.npm`, `packageManager` | range or exact | `npm install -g npm@x` |
 | **pnpm / yarn** | `packageManager`, lockfiles | `name@version` | corepack |
-| **bun** | `bun.lock(b)`, `packageManager` | `name@version` | PATH only (inventory, not install) |
+| **bun** | `bun.lock(b)`, `packageManager` | `name@version` | PATH (`bun --version`); install is a manual hint only |
 | **deno** | `deno.json(c)` `deno.lock` `.dvmrc` | exact, asdf/mise pins | dvm, asdf, mise, PATH |
 | **jdk** | `pom.xml`, Gradle, wrappers, `.sdkmanrc`, `.java-version` | `17` `1.8` `21.0.2-tem` `[17,22)` | SDKMAN, `~/.jdks`, platform roots, `JAVA_HOME` |
 | **maven / gradle** | wrappers, `.sdkmanrc` | exact from `distributionUrl` | wrapper dists, SDKMAN |
@@ -56,24 +59,18 @@ exactly the bug that was fixed for PHP and Dart, and again for Deno.
 | **xmake** | `xmake.lua` | `set_xmakever` (minimum) | not inventoried |
 | **bazel** | `.bazelversion`, `MODULE.bazel`, `WORKSPACE` | `.bazelversion` | not inventoried |
 | **pants** | `pants.toml` | `pants_version` | not inventoried |
-| **sbt** | `build.sbt`, `project/build.properties` | `sbt.version` | not inventoried |
-| **leiningen** | `project.clj`, `deps.edn` | `:min-lein-version` (minimum) | not inventoried |
-| **mill** | `build.mill`, `build.mill.scala`, `build.mill.yaml`, `.mill-version` | `//\| mill-version:` header, `.mill-version`, `.config/mill-version` | not inventoried |
-| **fpc**, **lazarus** | `*.lpi`, `*.lpk`, `*.lpr`, `fpmake.pp` | none (the project formats declare no compiler version) | PATH (`fpc -iV`, `lazbuild --version`) |
+| **sbt** | `project/build.properties` in a project marked by `build.sbt` or `build.sc` | `sbt.version` (advisory) | not inventoried |
+| **leiningen** | `project.clj`, `deps.edn` | `:min-lein-version` (minimum; advisory) | not inventoried |
+| **mill** | `build.mill`, `build.mill.scala`, `build.mill.yaml`, `.mill-version` | `//\| mill-version:` header, `.mill-version`, `.config/mill-version` (advisory) | not inventoried |
 | **swift** | `Package.swift`, `Package.resolved`, `.swift-version` | `// swift-tools-version:` (minimum) | PATH |
 | **crystal** | `shard.yml`, `shard.lock` | `crystal:` (advisory, Shards only warns) | PATH |
 | **gleam** | `gleam.toml` | `gleam =` | PATH |
-| **nim** | `*.nimble`, `nim.cfg`, `config.nims` | `requires "nim >= x"` | PATH |
+| **nim** | `*.nimble`, `nimble.lock`, `nim.cfg`, `config.nims` | `requires "nim >= x"` | PATH |
 | **r** | `renv.lock`, `*.Rproj`, `.Rprofile` | `Depends: R (>= x)` in `DESCRIPTION` | PATH |
-| **ghc**, **cabal**, **stack** | `*.cabal`, `cabal.project`, `stack.yaml`, `hie.yaml` | none | PATH (`--numeric-version`) |
-| **ocaml** | `dune-project`, `*.opam` | none | PATH |
-| **dmd** | `dub.json`, `dub.sdl` | none | PATH |
-| **perl** | `cpanfile`, `Makefile.PL`, `Build.PL`, `.perl-version` | none | PATH |
-| **lua** | `*.rockspec`, `.luarc.json`, `.luacheckrc` | none | PATH |
-| Erlang | `rebar.config`, `rebar.lock`, `erlang.mk` | none | not inventoried |
+| **erlang** | `rebar.config`, `rebar.lock`, `erlang.mk` | `{minimum_otp_vsn, "x"}` in `rebar.config` (floor); asdf/mise pins | asdf, mise, `erl`/`rebar3` on PATH |
 
-`devtools migrate` rewrites existing declarations for **node, deno, python, java, ruby, dotnet**
-(see README §7). It never creates a file that does not exist.
+`devtools migrate` rewrites existing declarations for **node, deno, python, jdk, gradle, ruby,
+dotnet** (see README §7). It never creates a file that does not exist.
 
 ### Elixir's `~>` is not npm's `~`
 
@@ -98,9 +95,10 @@ Read (partial, regex-level, with provenance pointing at the line):
 | `jvmToolchain(17)` | jdk 17 |
 | `sourceCompatibility = "1.8"` | jdk 8 |
 | `distributionUrl=…gradle-8.5-bin.zip` | gradle 8.5 |
-| Applied Kotlin plugin alias in `gradle/libs.versions.toml` | literal version or a `[versions]` reference |
+| Applied plugin/library aliases in `gradle/libs.versions.toml` (and settings-declared custom catalogs) | literal versions, `version.ref`, rich versions via `require`, bundles |
+| `JavaLanguageVersion.of(libs.versions.java)` / `jvmToolchain(libs.versions.java)` | jdk from the catalog version |
 
-**Not** read: arbitrary catalog syntax or libraries, custom catalog names, variables that resolve at configuration time, `buildSrc` conventions, and anything requiring the daemon. Only applied Kotlin plugin aliases with single-line inline entries and literal or simple `version.ref` values are read. If the version is computed, we do not guess.
+**Not** read: variables that resolve at configuration time, `buildSrc` conventions, and anything requiring the daemon. Catalog entries are read from the default catalog, additional `.toml` files under `gradle/`, and simple literal catalog paths declared in settings. Rich versions resolve only through `require`; computed or missing references produce diagnostics instead of guesses.
 
 ### C and C++
 
@@ -143,6 +141,12 @@ informational diagnostic instead of a requirement.
 
 | Ecosystem | Detected by | Why there is no requirement |
 |---|---|---|
+| **pascal** | `fpmake.pp`, `*.lpi`, `*.lpk`, `*.lpr` | the project formats declare no compiler version; `fpc` and `lazbuild` are inventoried from PATH |
+| **haskell** | `stack.yaml`, `cabal.project`, `hie.yaml`, `*.cabal` | `ghc`, `cabal` and `stack` are inventoried from PATH; no manifest field is parsed as a requirement |
+| **ocaml** | `dune-project`, `*.opam` | `ocaml` is inventoried from PATH; no requirement is parsed |
+| **d** | `dub.json`, `dub.sdl` | `dmd` is inventoried from PATH; no requirement is parsed |
+| **perl** | `cpanfile`, `Makefile.PL`, `Build.PL`, `.perl-version` | `perl` is inventoried from PATH; no requirement is parsed |
+| **lua** | `*.rockspec`, `.luarc.json`, `.luacheckrc` | `lua` is inventoried from PATH; no requirement is parsed |
 | **nix** | `flake.nix`, `shell.nix`, `devenv.nix` | a flake pins everything in `flake.lock`; there is no single "version" to resolve |
 | **container** | `Dockerfile`, compose files | `FROM node:20` is reported as an informational diagnostic; images are never pulled |
 
@@ -175,9 +179,9 @@ keyword list never counts, and versions are reported exactly as written (`^18.2.
 | **rust** | `Cargo.toml` | Axum, Actix Web, Rocket, Tauri |
 | **elixir** | `mix.exs` | Phoenix |
 
-Not detected: Gradle version catalogs (`libs.versions.toml`), frameworks pulled in only
-transitively, and anything not in the table. Adding one means a row in `FrameworkCatalog` and a
-mapping in `FrameworkDetector`; the tests in `FrameworkDetectorTests` show the manifest shapes.
+Not detected: frameworks pulled in only transitively, and anything not in the table. Adding one means a row in
+`FrameworkCatalog` and a mapping in `FrameworkDetector`; the tests in `FrameworkDetectorTests`
+show the manifest shapes.
 
 ---
 
@@ -185,20 +189,9 @@ mapping in `FrameworkDetector`; the tests in `FrameworkDetectorTests` show the m
 
 | Ecosystem | Marker | How it pins | Effort |
 |---|---|---|---|
-| **Swift** | `Package.swift`, `.swift-version` | `// swift-tools-version:5.9` on line 1 | **S** |
-| **Crystal** | `shard.yml`, `.crystal-version` | `crystal: '>= 1.0'`; crenv's file | **S** |
-| **Nim** | `*.nimble` | `requires "nim >= 1.6.0"` | **S** |
-| **R** | `renv.lock`, `DESCRIPTION` | `"R": { "Version": "4.4.1" }` | **S** |
-| **Perl** | `cpanfile`, `Makefile.PL` | `requires 'perl', '5.36'`; `.perl-version` | **S** |
-| **Lua** | `*.rockspec` | `dependencies = { "lua >= 5.1" }` | **S** |
-| **Bazel** | `MODULE.bazel`, `.bazelversion` | single line (bazelisk) | **S** |
 | **Elm** | `elm.json` | `"elm-version": "0.19.1"` | **S** |
 | **Solidity** | `foundry.toml`, `hardhat.config.*` | `solc = "0.8.24"` | **S** |
 | **Cairo** | `Scarb.toml` | `cairo-version` | **S** |
-| **Haskell** | `stack.yaml`, `cabal.project` | `resolver: lts-21.25` (a snapshot, not GHC); `with-compiler:` | **M** |
-| **OCaml** | `dune-project`, `*.opam` | `(lang dune 3.11)` + `ocaml >= 4.14` | **M** |
-| **Clojure** | `deps.edn`, `project.clj` | no self-version; the artifact version | **M** |
-| **Gleam** | `gleam.toml`, `manifest.toml` | no compiler pin; asdf/mise only | **M** |
 | **Move** | `Move.toml` | git revs in `[dependencies]` | **M** |
 | **Pulumi** | `Pulumi.yaml` | runtime block + `package.json` | **M** |
 | **Ansible** | `ansible.cfg` | collections versions, no runtime pin | **M** |
@@ -207,7 +200,6 @@ mapping in `FrameworkDetector`; the tests in `FrameworkDetectorTests` show the m
 | **Unity** | `ProjectSettings/ProjectVersion.txt` | `m_EditorVersion: 2022.3.21f1` | **S** |
 | **Unreal** | `*.uproject` | `"EngineAssociation": "5.3"` | **S** |
 | **Godot** | `project.godot` | `config_version` is a *format* version, not the engine | **M** |
-| **sbt (the tool)** | `project/build.properties` | `sbt.version=1.9.8` — currently an info diagnostic only | **M** |
 
 ---
 
@@ -215,14 +207,13 @@ mapping in `FrameworkDetector`; the tests in `FrameworkDetectorTests` show the m
 
 Ranked by (size of audience × cleanliness of the declaration), not novelty:
 
-1. **Swift** — `swift-tools-version` is a single line and Swift on Linux/Windows is growing.
-2. **Crystal / Nim** — both declare the compiler requirement in a manifest that is already
-   parseable; one day each.
-3. **Bazel** — `.bazelversion` is literally one line, and bazelisk already respects it.
-4. **R** — `renv.lock` is JSON with an `R.Version` key; data-science repos are a large untapped
-   population.
-5. **Gradle version catalogs** — extend the limited Kotlin plugin support to library aliases,
-   `libs.versions.*` references, richer versions, and custom catalog names.
+1. **Haskell, OCaml, D, Perl, Lua and Pascal** — already detected and their toolchains are
+   inventoried from PATH; parsing their declared versions would turn these Tier 2 entries into
+   resolved requirements.
+2. **Solidity** — `foundry.toml` states `solc = "0.8.24"` in one line.
+3. **Flutter** — `.fvmrc` pins the Flutter SDK directly; the Dart SDK inside `pubspec.yaml` is
+   already read.
+4. **Elm** — `elm.json` has a single `elm-version` field; small but a clean declaration.
 
 What I would still not add: a C/C++ *compiler* requirement (no portable convention), and
 anything whose version only exists after running a build script.
@@ -241,4 +232,6 @@ An ecosystem is four small pieces, and the tests tell you when one is missing:
    register it in `ToolchainInventory.CreateDefault()`.
 
 Optional but expected: add the file to `MigrationPlanner.FilesFor` so `devtools migrate` works,
-and a line in `InstallPlanner.ManagerPreference` so `devtools install` can act.
+and a line in `InstallPlanner.ManagerPreference` so `devtools install` can act. A new version
+manager is one entry in `VersionManagers` (`src/DevTools.Providers/VersionManagers.cs`) holding all
+of its commands; `VersionManagersTests` checks that its reinstall matches its install.

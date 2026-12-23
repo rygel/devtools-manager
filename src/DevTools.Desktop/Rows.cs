@@ -1,5 +1,7 @@
+using Avalonia.Controls;
 using DevTools.Core.Model;
 using DevTools.Providers;
+using DevTools.Store;
 
 namespace DevTools.Desktop;
 
@@ -33,7 +35,22 @@ public sealed record ToolRow(Toolchain Toolchain, MachineView Machine, bool IsWs
 
 public sealed record DiskRow(ProjectRecord Project, MachineView Machine, bool IsWsl, double Share, string Plain) : IRow;
 
-public sealed record CleanupRow(ArtifactTarget? Local, WslCleanupTarget? Remote, string ProjectPath, string? Distribution,
+public sealed record ToolchainDiskRow(Toolchain Toolchain, MachineView Machine, bool IsWsl, long? MeasuredBytes,
+    bool Unknown, string SizeText, string Plain) : IRow;
+
+public sealed record CacheDiskRow(CachePlanEntry Entry, long? MeasuredBytes, bool Unknown, bool Present, string SizeText,
+    string Plain) : IRow;
+
+/// <summary>Row checkbox in multi-select mode; carries the project identity used for bulk plans.</summary>
+public sealed class BulkProjectCheckBox : CheckBox
+{
+    public string SelectionKey { get; init; } = "";
+    public string ProjectPath { get; init; } = "";
+    public string ProjectName { get; init; } = "";
+    public bool IsWslProject { get; init; }
+}
+
+public sealed record CleanupRow(ArtifactTarget? Local, CliCleanupTarget? Remote, string ProjectPath, string? Distribution,
     string Path, string Size, bool Available, string Plain) : IRow;
 
 public sealed record InstallRow(PlannedStep Step, string? Distribution, string Environment, string Plain) : IRow;
@@ -63,6 +80,16 @@ public sealed record NavItem(string Label, string Count) : IRow
 {
     public string Plain => Label;
 }
+
+public sealed record EnvironmentChoice(string Key, string Label, string Detail) : IRow
+{
+    public string Plain => Label + "\n" + Detail;
+    public override string ToString() => Label;
+}
+
+public sealed record ActivityAuditRow(AuditEntry Entry, string Plain) : IRow;
+
+public sealed record ActivityScanRow(ScanSummary Scan, string Plain) : IRow;
 
 /// <summary>Heads one tool's group on the Toolchains page. Never selectable.</summary>
 public sealed record ToolGroupHeader(ToolKind Tool, int Count, bool First = false) : IRow

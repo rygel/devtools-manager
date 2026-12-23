@@ -1,6 +1,5 @@
 using DevTools.Core.Constraints;
 using DevTools.Core.Model;
-using DevTools.Core.Versioning;
 
 namespace DevTools.Scan.Parsers;
 
@@ -69,7 +68,7 @@ public sealed class CiParser : IProjectParser
         foreach (var requirement in local.Where(r => r.Tool == tool))
         {
             var declared = ConstraintParser.Parse(tool, requirement.Raw);
-            if (!Conflicts(ci, declared, tool)) continue;
+            if (!DriftComparison.Conflicts(ci, declared, tool)) continue;
 
             context.Diagnostics.Add(Diagnostic.Warn(ProjectRecord.DriftCode,
                 $"CI installs {ToolKinds.Display(tool)} {value} ({path}:{line}) but the project declares {requirement.Raw} ({requirement.Provenance.Describe()})",
@@ -77,26 +76,6 @@ public sealed class CiParser : IProjectParser
             return;
         }
     }
-
-    /// <summary>
-    /// Two constraints conflict when neither accepts the other's representative version (its pin, or its
-    /// lower bound). Anything that is not a plain pin or range says nothing definite, so it never conflicts.
-    /// </summary>
-    private static bool Conflicts(Constraint a, Constraint b, ToolKind tool)
-    {
-        var left = Representative(a);
-        var right = Representative(b);
-        if (left is null || right is null) return false;
-
-        return !a.Satisfies(right, tool) && !b.Satisfies(left, tool);
-    }
-
-    private static VersionNumber? Representative(Constraint constraint) => constraint.Kind switch
-    {
-        ConstraintKind.Exact => constraint.Exact,
-        ConstraintKind.Range => constraint.Min,
-        _ => null
-    };
 
     private static IEnumerable<(ToolKind Tool, string Value, int Line, string Key)> ReadSetups(string text)
     {

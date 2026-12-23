@@ -1,3 +1,5 @@
+using DevTools.Core.Model;
+
 namespace DevTools.Scan;
 
 public sealed class ScanOptions
@@ -29,6 +31,12 @@ public sealed class DiscoveredDirectory
     public string Path { get; set; } = "";
 
     public List<string> MarkerFiles { get; } = [];
+
+    /// <summary>
+    /// Size and last-write metadata per marker file, captured in the same directory
+    /// enumeration so cache validation never opens marker files.
+    /// </summary>
+    public Dictionary<string, MarkerFileMetadata> MarkerFileMetadata { get; } = new(StringComparer.OrdinalIgnoreCase);
 
     public List<string> MarkerDirectories { get; } = [];
 

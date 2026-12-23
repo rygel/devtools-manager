@@ -3,10 +3,12 @@
     <OutputType>WinExe</OutputType>
     <RootNamespace>DevTools.Desktop</RootNamespace>
     <AssemblyName>DevTools.Desktop</AssemblyName>
+    <!-- Application icon rendered at 16, 32, 48 and 256 px. Sets the .exe file icon. -->
+    <ApplicationIcon>app.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Avalonia.Desktop" Version="12.1.4" />
-    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.1.4" />
+    <PackageReference Include="Avalonia.Desktop" Version="12.2.2" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.2.2" />
     <ProjectReference Include="..\DevTools.Providers\DevTools.Providers.csproj" />
     <ProjectReference Include="..\DevTools.Store\DevTools.Store.csproj" />
   </ItemGroup>

@@ -78,6 +78,7 @@ public sealed class ScanService
         }
 
         IReadOnlyList<Toolchain> toolchains = [];
+        var pluginDiagnostics = new List<Diagnostic>();
         if (request.IncludeInventory)
         {
             toolchains = await Task.Run(() =>
@@ -86,6 +87,7 @@ public sealed class ScanService
                 if (inventory is ToolchainInventory concrete)
                 {
                     concrete.Context = concrete.Context with { MeasureSizes = request.MeasureToolchains };
+                    pluginDiagnostics.AddRange(concrete.Diagnostics);
                 }
 
                 return inventory.Discover(token);
@@ -123,9 +125,19 @@ public sealed class ScanService
             EnvironmentName = IndexSnapshot.CurrentEnvironmentName,
             Roots = walk.RootsScanned,
             ConfiguredRoots = walkOptions.Roots,
+            RootCoverage = walkOptions.Roots.Select(root =>
+            {
+                if (walk.RootsMissing.Contains(root))
+                    return new ScanRootCoverage(root, "unavailable", [root]);
+
+                var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+                var unavailable = walk.UnavailablePaths.Where(path => IsWithin(path, root, comparison))
+                    .Distinct().Order().ToArray();
+                return new ScanRootCoverage(root, unavailable.Length == 0 ? "complete" : "partial", unavailable);
+            }).ToList(),
             Projects = projects.OrderBy(p => p.Path).ToList(),
             Toolchains = toolchains.ToList(),
-            Diagnostics = walk.Diagnostics.Concat(projects.SelectMany(p => p.Diagnostics)).ToList(),
+            Diagnostics = walk.Diagnostics.Concat(projects.SelectMany(p => p.Diagnostics)).Concat(pluginDiagnostics).ToList(),
             Stats = new ScanStats
             {
                 DirsVisited = walk.Stats.DirsVisited,
@@ -202,10 +214,10 @@ public sealed class MachineView
             .Select(p => new ProjectView { Project = p, Resolution = engine.Resolve(p) })
             .ToList();
 
-        var conflicts = ResolutionEngine.FindConflicts(active.Where(p => !p.Stale), snapshot.Toolchains).ToList();
+        var conflicts = ResolutionEngine.FindConflicts(active.Where(p => p.IsCurrent), snapshot.Toolchains).ToList();
 
         var missing = new Dictionary<string, MissingToolchain>(StringComparer.Ordinal);
-        foreach (var view in views.Where(v => v.Project.State == ProjectState.Active && !v.Project.Stale))
+        foreach (var view in views.Where(v => v.Project.IsCurrent))
         {
             foreach (var tool in view.Resolution.Tools.Where(t => t.Status is ResolutionStatus.Missing or ResolutionStatus.UnsatisfiedRange))
             {

@@ -44,28 +44,19 @@ public static partial class MiseExport
         [ToolKind.Meson] = "meson"
     };
 
-    [GeneratedRegex(@"^[0-9]+(\.[0-9]+)*$", RegexOptions.CultureInvariant)]
-    private static partial Regex PlainVersion();
-
     public static MiseExportResult Build(ProjectRecord project)
     {
         var entries = new List<string>();
         var skipped = new List<string>();
 
-        var strongest = project.Requirements
-            .Where(r => r.Strength <= RequirementStrength.Declared)
-            .GroupBy(r => r.Tool)
-            .Select(group => group.OrderBy(r => r.Precedence).ThenBy(r => r.Strength).First())
-            .OrderBy(r => (int)r.Tool);
-
-        foreach (var requirement in strongest)
+        foreach (var requirement in PinnedRequirements.For(project))
         {
             var label = ToolKinds.Display(requirement.Tool) + " " + requirement.Raw;
             if (requirement.Tool == ToolKind.Jdk)
                 skipped.Add(label + " (choose a java distribution)");
             else if (!Names.TryGetValue(requirement.Tool, out var name))
                 skipped.Add(label + " (no mise registry entry)");
-            else if (!PlainVersion().IsMatch(requirement.Raw))
+            else if (!PinnedRequirements.IsPlainVersion(requirement.Raw))
                 skipped.Add(label + " (not a plain version; mise needs one)");
             else
                 entries.Add($"{name} = \"{requirement.Raw}\"");

@@ -124,6 +124,77 @@ public class ResolutionTests
     }
 
     [Fact]
+    public void AdvisoryOnlyLauncherWithoutAnInstallationIsNotAProblem()
+    {
+        var engine = new ResolutionEngine([]);
+        var project = Project(Requirement.Advisory(ToolKind.Bazel, "7.4.1", Provenance.FileOf(".bazelversion", 1, "version")));
+
+        var resolution = engine.Resolve(project);
+        var bazel = Assert.Single(resolution.Tools);
+
+        Assert.Equal(ResolutionStatus.NotManaged, bazel.Status);
+        Assert.False(resolution.HasProblems);
+        Assert.Equal(0, resolution.ProblemCount);
+        Assert.Equal(RequirementStrength.Advisory, bazel.Requirement!.Strength);
+        Assert.Equal(".bazelversion", bazel.Requirement.Provenance.FilePath);
+        Assert.Equal(1, bazel.Requirement.Provenance.Line);
+        Assert.Equal("version", bazel.Requirement.Provenance.Key);
+        Assert.NotNull(bazel.Detail);
+        Assert.Contains("advisory", bazel.Detail!, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(".bazelversion", bazel.Detail!, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AdvisoryDeclarationCanStillBeSatisfiedByAnInstalledToolchain()
+    {
+        var engine = new ResolutionEngine([
+            new Toolchain { Tool = ToolKind.Bazel, Version = "7.4.1", Path = "/tools/bazel/7.4.1", Health = ToolchainHealth.Ok }
+        ]);
+        var project = Project(Requirement.Advisory(ToolKind.Bazel, "7.4.1", Provenance.FileOf(".bazelversion", 1, "version")));
+
+        var resolution = engine.Resolve(project);
+        var bazel = Assert.Single(resolution.Tools);
+
+        Assert.Equal(ResolutionStatus.Satisfied, bazel.Status);
+        Assert.Equal("7.4.1", bazel.Toolchain!.Version);
+        Assert.False(resolution.HasProblems);
+    }
+
+    [Fact]
+    public void AdvisoryDeclarationOutsideInstalledVersionsIsNotAProblem()
+    {
+        var engine = new ResolutionEngine([
+            new Toolchain { Tool = ToolKind.Bazel, Version = "6.0.0", Path = "/tools/bazel/6.0.0", Health = ToolchainHealth.Ok }
+        ]);
+        var project = Project(Requirement.Advisory(ToolKind.Bazel, "7.4.1", Provenance.FileOf(".bazelversion", 1, "version")));
+
+        var resolution = engine.Resolve(project);
+        var bazel = Assert.Single(resolution.Tools);
+
+        Assert.Equal(ResolutionStatus.NotManaged, bazel.Status);
+        Assert.False(resolution.HasProblems);
+        Assert.NotNull(bazel.Detail);
+        Assert.Contains("7.4.1", bazel.Detail!, StringComparison.Ordinal);
+        Assert.Contains(".bazelversion", bazel.Detail!, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DeclaredRequirementWithoutAnInstallationIsStillMissingEvenWithAnAdvisory()
+    {
+        var engine = new ResolutionEngine([]);
+        var project = Project(
+            Requirement.Advisory(ToolKind.Bazel, "7.4.1", Provenance.FileOf(".github/workflows/ci.yml", 10)),
+            Requirement.Declared(ToolKind.Bazel, "7.4.1", Provenance.FileOf("MODULE.bazel", 3)));
+
+        var resolution = engine.Resolve(project);
+        var bazel = Assert.Single(resolution.Tools);
+
+        Assert.Equal(RequirementStrength.Declared, bazel.Requirement!.Strength);
+        Assert.Equal(ResolutionStatus.Missing, bazel.Status);
+        Assert.True(resolution.HasProblems);
+    }
+
+    [Fact]
     public void StubToolchainsAreIgnored()
     {
         var stub = new Toolchain

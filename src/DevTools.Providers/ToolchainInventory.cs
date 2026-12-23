@@ -18,11 +18,40 @@ public sealed class ToolchainInventory : IToolchainInventory
 
     public ProviderContext Context { get; set; } = new();
 
+    /// <summary>Diagnostics produced while loading declarative plugins; invalid manifests are skipped, never thrown.</summary>
+    public IReadOnlyList<Diagnostic> Diagnostics { get; init; } = [];
+
     /// <summary>The tools this inventory can find on a machine.</summary>
     public IReadOnlyCollection<ToolKind> Tools => _providers.Select(provider => provider.Tool).Distinct().ToList();
 
-    public static ToolchainInventory CreateDefault(bool allowProbing = true) =>
-        new([
+    public static ToolchainInventory CreateDefault(bool allowProbing = true, string? pluginsDirectory = null, IProcessRunner? runner = null) =>
+        Create(allowProbing, includePlugins: true, pluginsDirectory, runner);
+
+    /// <summary>Compiled-in providers only, without loading user-supplied plugin manifests.</summary>
+    public static ToolchainInventory CreateBuiltIn(bool allowProbing = true) =>
+        Create(allowProbing, includePlugins: false, null, null);
+
+    private static ToolchainInventory Create(bool allowProbing, bool includePlugins, string? pluginsDirectory, IProcessRunner? runner)
+    {
+        var providers = BuiltInProviders();
+        IReadOnlyList<Diagnostic> diagnostics = [];
+
+        if (includePlugins)
+        {
+            var catalog = PluginCatalog.Load(pluginsDirectory ?? PluginCatalog.DefaultDirectory);
+            providers.AddRange(catalog.Manifests.Select(manifest => new DeclarativeProvider(manifest)));
+            diagnostics = catalog.Diagnostics;
+        }
+
+        return new ToolchainInventory(providers)
+        {
+            Context = new ProviderContext { AllowProbing = allowProbing, Runner = runner ?? ProcessRunner.Shared },
+            Diagnostics = diagnostics
+        };
+    }
+
+    private static List<IToolchainProvider> BuiltInProviders() =>
+    [
             new NodeVersionManagerProvider(),
             new NodeRuntimeProvider(),
             new DenoProvider(),
@@ -38,6 +67,7 @@ public sealed class ToolchainInventory : IToolchainInventory
             new PathProbeProvider(ToolKind.Php, "php"),
             new PathProbeProvider(ToolKind.Dart, "dart"),
             new ElixirProvider(),
+            new ErlangProvider(),
             new PathProbeProvider(ToolKind.Scala, "scala", "-version"),
             new PathProbeProvider(ToolKind.Kotlin, "kotlinc", "-version"),
             new PathProbeProvider(ToolKind.Zig, "zig", "version"),
@@ -80,10 +110,7 @@ public sealed class ToolchainInventory : IToolchainInventory
             new JsPackageManagerProvider(ToolKind.Yarn),
             new JsPackageManagerProvider(ToolKind.Bun),
             new JsPackageManagerProvider(ToolKind.Npm)
-        ])
-        {
-            Context = new ProviderContext { AllowProbing = allowProbing }
-        };
+    ];
 
     public IReadOnlyList<Toolchain> Discover(CancellationToken cancellationToken = default)
     {

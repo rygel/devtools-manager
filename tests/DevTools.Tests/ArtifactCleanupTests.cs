@@ -47,7 +47,7 @@ public sealed class ArtifactCleanupTests
             var plan = ArtifactCleanup.Plan([project], projectPath);
             var fingerprint = ArtifactCleanup.Fingerprint(plan);
             File.WriteAllText(Path.Combine(targetPath, "new-file"), "new");
-            var result = CleanupExecution.Apply(store, projectPath, null, null, fingerprint);
+            var result = CleanupExecution.Apply(store, projectPath, null, null, confirmed: true, fingerprint);
             Assert.False(result.Succeeded);
             Assert.Contains("changed", result.Error, StringComparison.OrdinalIgnoreCase);
             Assert.True(File.Exists(Path.Combine(targetPath, "new-file")));
@@ -84,5 +84,104 @@ public sealed class ArtifactCleanupTests
             Assert.True(Directory.Exists(target.Directory));
         }
         finally { Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public void MacTrashSelectsUniqueNamesWhenTrashEntriesCollide()
+    {
+        var trash = Path.Combine(Path.GetTempPath(), "devtools-tests", "fake-trash");
+        var taken = new HashSet<string>(StringComparer.Ordinal);
+        Assert.Equal("node_modules", MacTrash.EntryName("node_modules", 1));
+        Assert.Equal("node_modules 2", MacTrash.EntryName("node_modules", 2));
+        Assert.Equal(Path.Combine(trash, "node_modules"), MacTrash.SelectDestination(trash, "node_modules", taken.Contains));
+        taken.Add(Path.Combine(trash, "node_modules"));
+        Assert.Equal(Path.Combine(trash, "node_modules 2"), MacTrash.SelectDestination(trash, "node_modules", taken.Contains));
+        taken.Add(Path.Combine(trash, "node_modules 2"));
+        Assert.Equal(Path.Combine(trash, "node_modules 3"), MacTrash.SelectDestination(trash, "node_modules", taken.Contains));
+    }
+
+    [Fact]
+    public void MacTrashRejectsUnsafeNamesAndExhaustedNames()
+    {
+        var trash = Path.Combine(Path.GetTempPath(), "devtools-tests", "fake-trash");
+        Assert.Null(MacTrash.SelectDestination("relative/trash", "node_modules", _ => false));
+        Assert.Null(MacTrash.SelectDestination(trash, "../escape", _ => false));
+        Assert.Null(MacTrash.SelectDestination(trash, "nested/node_modules", _ => false));
+        Assert.Null(MacTrash.SelectDestination(trash, "nested\\node_modules", _ => false));
+        Assert.Null(MacTrash.SelectDestination(trash, "node_modules", _ => true, maxAttempts: 3));
+        Assert.Null(MacTrash.SelectDestination(trash, "", _ => false));
+    }
+
+    [Fact]
+    public void MacTrashMoveUsesNextFreeNameWithoutTouchingRealFiles()
+    {
+        var home = Path.Combine(Path.GetTempPath(), "devtools-tests", "fake-home");
+        var trash = Path.Combine(home, ".Trash");
+        var source = Path.Combine(home, "project", "node_modules");
+        var taken = new HashSet<string>(StringComparer.Ordinal) { Path.Combine(trash, "node_modules") };
+        var moves = new List<(string From, string To)>();
+        var macTrash = new MacTrash(() => home,
+            path => path == trash ? FileAttributes.Directory : null,
+            taken.Contains,
+            (from, to) => { moves.Add((from, to)); taken.Add(to); });
+
+        Assert.Equal(trash, macTrash.ResolveDirectory());
+        macTrash.Move(source);
+
+        var move = Assert.Single(moves);
+        Assert.Equal(source, move.From);
+        Assert.Equal(Path.Combine(trash, "node_modules 2"), move.To);
+        Assert.False(Directory.Exists(trash));
+        Assert.False(Directory.Exists(source));
+    }
+
+    [Fact]
+    public void MacTrashMoveRetriesWhenANameIsClaimedDuringTheMove()
+    {
+        var home = Path.Combine(Path.GetTempPath(), "devtools-tests", "fake-home");
+        var trash = Path.Combine(home, ".Trash");
+        var source = Path.Combine(home, "project", "node_modules");
+        var taken = new HashSet<string>(StringComparer.Ordinal);
+        var moves = new List<(string From, string To)>();
+        var attempts = 0;
+        var macTrash = new MacTrash(() => home,
+            path => path == trash ? FileAttributes.Directory : null,
+            taken.Contains,
+            (from, to) =>
+            {
+                attempts++;
+                taken.Add(to);
+                if (attempts == 1) throw new IOException("destination appeared");
+                moves.Add((from, to));
+            });
+
+        macTrash.Move(source);
+
+        Assert.Equal(2, attempts);
+        Assert.Equal(Path.Combine(trash, "node_modules 2"), Assert.Single(moves).To);
+    }
+
+    [Fact]
+    public void MacTrashIsUnavailableWhenTrashIsMissingOrNotARealDirectory()
+    {
+        var home = Path.Combine(Path.GetTempPath(), "devtools-tests", "fake-home");
+        var source = Path.Combine(home, "project", "node_modules");
+        var moved = false;
+
+        var missing = new MacTrash(() => home, _ => null, _ => false, (_, _) => moved = true);
+        Assert.Null(missing.ResolveDirectory());
+        var error = Assert.Throws<IOException>(() => missing.Move(source));
+        Assert.Contains("unavailable", error.Message, StringComparison.OrdinalIgnoreCase);
+
+        var notDirectory = new MacTrash(() => home, _ => FileAttributes.Normal, _ => false, (_, _) => moved = true);
+        Assert.Null(notDirectory.ResolveDirectory());
+
+        var symlink = new MacTrash(() => home,
+            _ => FileAttributes.Directory | FileAttributes.ReparsePoint, _ => false, (_, _) => moved = true);
+        Assert.Null(symlink.ResolveDirectory());
+
+        var noHome = new MacTrash(() => null, _ => FileAttributes.Directory, _ => false, (_, _) => moved = true);
+        Assert.Null(noHome.ResolveDirectory());
+        Assert.False(moved);
     }
 }

@@ -14,23 +14,44 @@ namespace DevTools.Desktop;
 public sealed partial class MainWindow : Window, IDisposable
 {
     private static readonly string[] PageNames = OperatingSystem.IsWindows()
-        ? ["Projects", "Toolchains", "Disk", "Migration", "Supported", "WSL"]
-        : ["Projects", "Toolchains", "Disk", "Migration", "Supported"];
+        ? ["Projects", "Toolchains", "Disk", "Migration", "Supported", "WSL", "Dashboard", "Activity"]
+        : ["Projects", "Toolchains", "Disk", "Migration", "Supported", "Dashboard", "Activity"];
 
-    private static readonly string[] PageHints =
-    [
-        "",
-        "",
-        "Disk used by each project, and the build artifacts that can be moved to the trash.",
-        "Rewrite an existing version declaration across the projects of one environment.",
-        SupportCatalog.Summary(),
-        "Windows Subsystem for Linux distributions, each with its own index."
-    ];
+    private static readonly string[] PageHints = OperatingSystem.IsWindows()
+        ? [
+            "",
+            "",
+            "Disk used by each project, and the build artifacts that can be moved to the trash.",
+            "Rewrite an existing version declaration across the projects of one environment.",
+            SupportCatalog.Summary(),
+            "Windows Subsystem for Linux distributions, each with its own index.",
+            "Projects needing attention, missing toolchains, conflicts, measured artifacts and ecosystem mix for the selected environment.",
+            "Recent actions from the audit log and scan history for the selected environment."
+        ]
+        : [
+            "",
+            "",
+            "Disk used by each project, and the build artifacts that can be moved to the trash.",
+            "Rewrite an existing version declaration across the projects of one environment.",
+            SupportCatalog.Summary(),
+            "Projects needing attention, missing toolchains, conflicts, measured artifacts and ecosystem mix for the selected environment.",
+            "Recent actions from the audit log and scan history for the selected environment."
+        ];
 
     private readonly SqliteStore _store;
+    private readonly CacheCleanupContext? _cacheContext;
     private readonly EndOfLifeService _eol;
     private bool _checkEol;
     private bool _eolRefreshing;
+    private bool _disposed;
+
+    /// <summary>
+    /// Checks end-of-life data again every six hours while the app is open. The refresh itself only contacts
+    /// endoflife.date when the cache is older than its seven-day lifetime, so most ticks read the cache.
+    /// </summary>
+    private readonly Avalonia.Threading.DispatcherTimer _eolTimer = new() { Interval = TimeSpan.FromHours(6) };
+
+    private readonly TextBlock _outdatedCount = Ui.Dim(null, 12, wrap: false);
     private IReadOnlyDictionary<ToolKind, IReadOnlyList<EolCycle>> _eolData = new Dictionary<ToolKind, IReadOnlyList<EolCycle>>();
     private readonly TextBlock _status = Ui.Dim(null, 12);
     private readonly TextBlock _summary = Ui.Dim(null, 13);
@@ -49,6 +70,9 @@ public sealed partial class MainWindow : Window, IDisposable
     private readonly ListBox _migrationEdits = MakeList();
     private readonly ListBox _migrationEnvironments = MakeList();
     private readonly ListBox _disk = MakeList();
+    private readonly TextBox _diskSearch = new() { Name = "DiskSearch", PlaceholderText = "Search by name, path or environment", MinWidth = 260 };
+    private readonly TextBlock _diskCount = Ui.Dim(null, 12);
+    private DiskRow[] _allDiskRows = [];
     private readonly ListBox _cleanupTargets = MakeList();
     private readonly ListBox _wslNames = MakeList();
     private readonly ContentControl _projectDetail = new();
@@ -80,11 +104,15 @@ public sealed partial class MainWindow : Window, IDisposable
     private CancellationTokenSource? _installCancellation;
     private int _activeProbes;
 
-    public MainWindow(string? storeDirectory = null)
+    public MainWindow(string? storeDirectory = null, CacheCleanupContext? cacheContext = null)
     {
         _store = new SqliteStore(storeDirectory ?? PlatformPaths.ApplicationData);
+        _status.Name = "StatusText";
+        _cacheContext = cacheContext;
         _eol = new EndOfLifeService(_store.Root);
         _checkEol = ReadCheckEol();
+        _eolTimer.Tick += (_, _) => StartEolRefresh();
+        _eolTimer.Start();
         _nav.Name = "Navigation";
         _projects.Name = "ProjectList";
         _disk.Name = "DiskList";
@@ -138,7 +166,10 @@ public sealed partial class MainWindow : Window, IDisposable
         _pages[2] = BuildDiskPage();
         _pages[3] = BuildMigrationPage();
         _pages[4] = BuildSupportedPage();
-        if (_pages.Length > 5) _pages[5] = BuildWslPage();
+        var wslPage = Array.IndexOf(PageNames, "WSL");
+        if (wslPage >= 0) _pages[wslPage] = BuildWslPage();
+        _pages[Array.IndexOf(PageNames, "Dashboard")] = BuildDashboardPage();
+        _pages[Array.IndexOf(PageNames, "Activity")] = BuildActivityPage();
 
         var pageHost = new Grid();
         foreach (var page in _pages) pageHost.Children.Add(page);
@@ -220,8 +251,13 @@ public sealed partial class MainWindow : Window, IDisposable
             BorderThickness = new Thickness(0, 1, 0, 0),
             Child = new Grid
             {
-                ColumnDefinitions = new ColumnDefinitions("*,Auto"),
-                Children = { _status, WithColumn(AppVersionLabel(), 1) }
+                ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"),
+                Children =
+                {
+                    _status,
+                    WithColumn(new Border { Margin = new Thickness(0, 0, 18, 0), Child = _outdatedCount }, 1),
+                    WithColumn(AppVersionLabel(), 2)
+                }
             }
         };
         var main = new Grid
@@ -301,7 +337,11 @@ public sealed partial class MainWindow : Window, IDisposable
         _summary.IsVisible = overview;
         _pageHint.IsVisible = !overview;
         _pageHint.Text = PageHints[index];
+        if (PageNames[index] == "Dashboard") PopulateDashboard();
+        else if (PageNames[index] == "Activity") PopulateActivity();
     }
+
+    private static int PageIndex(string name) => Array.IndexOf(PageNames, name);
 
     private void SetNavigation()
     {
@@ -373,14 +413,29 @@ public sealed partial class MainWindow : Window, IDisposable
         thread.Start();
     }
 
+    /// <summary>The status-bar count of toolchains that are outdated or end of life. Blank when the check is off or nothing is cached.</summary>
+    private void UpdateOutdatedCount()
+    {
+        if (!_checkEol || _eolData.Count == 0)
+        {
+            _outdatedCount.Text = "";
+            return;
+        }
+
+        var toolchains = Machines().SelectMany(machine => machine.View.Snapshot.Toolchains);
+        var count = OutdatedSummary.Count(toolchains, _eolData, DateOnly.FromDateTime(DateTime.Now));
+        _outdatedCount.Text = count == 0 ? "no outdated toolchains" : $"{count} outdated toolchain{(count == 1 ? "" : "s")}";
+    }
+
     private IEnumerable<(MachineView View, bool IsWsl)> Machines()
     {
         if (_view is not null) yield return (_view, false);
         foreach (var view in _wslViews.Values) yield return (view, true);
     }
 
-    private async Task ScanAsync()
+    private async Task ScanAsync(string? retryRoot = null)
     {
+        if (!_scan.IsEnabled) return;
         var roots = _rootList.ToList();
         if (roots.Count == 0)
         {
@@ -388,25 +443,20 @@ public sealed partial class MainWindow : Window, IDisposable
             await OpenSettingsAsync();
             return;
         }
-        using var scanLock = _store.TryAcquireScanLock();
-        if (scanLock is null) { _status.Text = "Another scan is already using this index."; return; }
         _scan.IsEnabled = false;
         _settings.IsEnabled = false;
         _busy.IsVisible = true;
         _status.Text = "Scanning…";
         try
         {
-            var config = _store.LoadConfig();
-            var snapshot = await new ScanService().ScanAsync(new ScanRequest
+            var result = await new IndexScan(_store).RunAsync(new IndexScanOptions
             {
-                Roots = roots, MaxDepth = config.MaxDepth, Excludes = config.Excludes,
-                FollowSymlinks = config.FollowSymlinks, MeasureSizes = _measure.IsChecked == true,
-                MeasureToolchains = _measure.IsChecked == true, CancellationToken = _shutdown.Token
-            }, _store.Load());
-            _store.Save(snapshot);
-            config.Roots = roots;
-            config.Initialised = true;
-            _store.SaveConfig(config);
+                Roots = retryRoot is null ? roots : null,
+                RetryRoot = retryRoot,
+                Measure = _measure.IsChecked == true,
+                CancellationToken = _shutdown.Token
+            });
+            if (result.Error is not null) { _status.Text = result.Error; return; }
             LoadSnapshot();
         }
         catch (Exception ex) { _status.Text = "Scan failed: " + ex.Message; }
@@ -446,6 +496,9 @@ public sealed partial class MainWindow : Window, IDisposable
 
     public void Dispose()
     {
+        if (_disposed) return;
+        _disposed = true;
+        _eolTimer.Stop();
         _shutdown.Cancel();
         _shutdown.Dispose();
     }

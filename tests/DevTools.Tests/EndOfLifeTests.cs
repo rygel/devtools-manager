@@ -123,6 +123,42 @@ public sealed class EndOfLifeTests
     [InlineData(ToolKind.Npm)]
     public void ToolsWithoutAnEndpointHaveNoProduct(ToolKind tool) => Assert.Null(EndOfLifeProducts.For(tool));
 
+    [Fact]
+    public void AssessmentsCarryTheCuratedReleaseNotesLink()
+    {
+        var node = EndOfLifeAssessor.Assess(Cycles(NodeJson), ToolKind.Node, "20.1.0", Today);
+        var expected = ReleaseNotes.For(ToolKind.Node);
+        Assert.Equal(expected, node.ReleaseNotesUrl);
+        Assert.Equal("end of life since 2026-04-30  ·  " + expected, node.DescribeWithReleaseNotes());
+
+        var go = EndOfLifeAssessor.Assess(Cycles(GoJson), ToolKind.Go, "1.27.0", Today);
+        Assert.Equal("https://go.dev/doc/devel/release", go.ReleaseNotesUrl);
+    }
+
+    [Theory]
+    [InlineData(ToolKind.Jdk, "8", "8.0.0")]
+    [InlineData(ToolKind.Yarn, "1", "1.0.0")]
+    [InlineData(ToolKind.Maven, "3", "3.0.0")]
+    public void ToolsWithoutACuratedLinkOmitItCleanly(ToolKind tool, string cycle, string version)
+    {
+        var result = EndOfLifeAssessor.Assess([new EolCycle(cycle, null, false, "1.0.0")], tool, version, Today);
+        Assert.NotEqual(EolState.Unknown, result.State);
+        Assert.Null(result.ReleaseNotesUrl);
+        Assert.Equal(result.Describe(), result.DescribeWithReleaseNotes());
+    }
+
+    [Fact]
+    public void AnUnknownAssessmentHasNoReleaseNotesLink()
+    {
+        var none = EndOfLifeAssessor.Assess(null, ToolKind.Node, "20.0.0", Today);
+        Assert.Null(none.ReleaseNotesUrl);
+        Assert.Equal(none.Describe(), none.DescribeWithReleaseNotes());
+    }
+
+    [Fact]
+    public void DotNetSdkMapsToTheOfficialReleaseNotesIndex() =>
+        Assert.Equal("https://github.com/dotnet/core/tree/main/release-notes", ReleaseNotes.For(ToolKind.DotNetSdk));
+
     // ---- service (fake HTTP, no network) ----
 
     private sealed class FakeHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler

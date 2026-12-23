@@ -52,6 +52,9 @@ public sealed class Provenance
     public static Provenance Inferred(string rule) =>
         new() { Kind = ProvenanceKind.Inferred, Note = rule };
 
+    public static Provenance User(string? note = null) =>
+        new() { Kind = ProvenanceKind.User, Note = note };
+
     public string Describe()
     {
         if (Kind == ProvenanceKind.Inferred) return "inferred: " + (Note ?? "heuristic");
@@ -196,12 +199,42 @@ public sealed class MarkerHit
     public string RelPath { get; set; } = "";
     public bool Strong { get; set; }
     public Ecosystem? Ecosystem { get; set; }
+
+    /// <summary>
+    /// Marker file size captured during the directory walk without opening the file.
+    /// Null for marker directories and for snapshots that predate the cache.
+    /// </summary>
+    public long? SizeBytes { get; set; }
+
+    /// <summary>
+    /// Marker file last-write time (UTC ticks) captured during the directory walk.
+    /// Null for marker directories and for snapshots that predate the cache.
+    /// </summary>
+    public long? LastWriteTimeUtcTicks { get; set; }
+}
+
+/// <summary>
+/// Filesystem metadata captured for a marker file during the walk. There is no portable
+/// file identity across platforms without fragile native calls, so the cache key is the
+/// project-relative path plus size and last-write ticks. An edit that preserves both size
+/// and timestamp is therefore invisible until the parser version changes or another marker
+/// changes.
+/// </summary>
+public sealed class MarkerFileMetadata
+{
+    public long SizeBytes { get; set; }
+    public long LastWriteTimeUtcTicks { get; set; }
 }
 
 /// <summary>A discovered development project and everything we extracted from it.</summary>
 public sealed class ProjectRecord
 {
-    /// <summary>Stable identity across moves: git remote + subpath, else manifest identity, else path hash.</summary>
+    /// <summary>
+    /// Stable identity across moves: normalized git remote origin plus the slash-separated
+    /// subpath inside that repository (empty for the repo root). Projects without a git remote,
+    /// and duplicate clones whose remote identity is ambiguous, fall back deterministically to
+    /// the normalized absolute path.
+    /// </summary>
     public string Key { get; set; } = "";
 
     public string Path { get; set; } = "";
@@ -225,6 +258,20 @@ public sealed class ProjectRecord
 
     public string? SuppressedReason { get; set; }
 
+    /// <summary>User-owned labels. Preserved across rescans by project identity; never derived from files.</summary>
+    public List<string> Tags { get; set; } = [];
+
+    /// <summary>User-owned free-text note. Preserved across rescans by project identity.</summary>
+    public string? Note { get; set; }
+
+    /// <summary>
+    /// Explicit manual toolchain overrides, keyed by tool. These are user-owned and preserved across
+    /// rescans. An absent key means the user has not overridden that tool, so nothing changes;
+    /// <see cref="DevTools.Core.Resolution.ResolutionEngine"/> adds a user-precedence requirement
+    /// only for the keys present here.
+    /// </summary>
+    public Dictionary<ToolKind, string> ToolOverrides { get; set; } = [];
+
     /// <summary>Retained from an earlier scan because its directory was unavailable.</summary>
     public bool Stale { get; set; }
 
@@ -238,6 +285,18 @@ public sealed class ProjectRecord
     public List<MarkerHit> Markers { get; set; } = [];
 
     public List<Diagnostic> Diagnostics { get; set; } = [];
+
+    /// <summary>
+    /// Parser/cache version that produced this record's parsed fields. Zero means the
+    /// record predates the marker metadata cache and must be fully parsed on rescan.
+    /// </summary>
+    public int ParserVersion { get; set; }
+
+    /// <summary>
+    /// Manifest-extracted name before git and remembered-name fallbacks. Kept separately
+    /// so a cached parse still applies fresh git metadata naming rules.
+    /// </summary>
+    public string? ParsedName { get; set; }
 
     public long? SizeBytes { get; set; }
 
@@ -263,15 +322,28 @@ public sealed class ProjectRecord
     [JsonIgnore]
     public bool IsActive => State == ProjectState.Active;
 
-    /// <summary>The scanner could not interpret something. CI drift is a finding about the project, not a parse failure.</summary>
+    /// <summary>
+    /// Active and seen by the latest scan: the only projects a plan may change. A stale project's
+    /// files were unavailable, so its recorded state cannot be trusted for an edit or a deletion.
+    /// </summary>
     [JsonIgnore]
-    public bool Incomplete => Diagnostics.Any(d => d.Severity != DiagnosticSeverity.Info && d.Code != DriftCode);
+    public bool IsCurrent => IsActive && !Stale;
+
+    /// <summary>The scanner could not interpret something. Drift is a finding about the project, not a parse failure.</summary>
+    [JsonIgnore]
+    public bool Incomplete => Diagnostics.Any(d => d.Severity != DiagnosticSeverity.Info && d.Code != DriftCode && d.Code != ContainerDriftCode);
 
     /// <summary>CI installs a different tool version than the project declares.</summary>
     [JsonIgnore]
     public bool HasCiDrift => Diagnostics.Any(d => d.Code == DriftCode);
 
+    /// <summary>A Dockerfile base image or devcontainer declares a different tool version than the project.</summary>
+    [JsonIgnore]
+    public bool HasContainerDrift => Diagnostics.Any(d => d.Code == ContainerDriftCode);
+
     public const string DriftCode = "ci-drift";
+
+    public const string ContainerDriftCode = "container-drift";
 }
 
 public enum DiagnosticSeverity
@@ -313,6 +385,8 @@ public sealed class ScanStats
     public Dictionary<string, int> PrunedByReason { get; set; } = [];
 }
 
+public sealed record ScanRootCoverage(string Root, string Status, IReadOnlyList<string> UnavailablePaths);
+
 /// <summary>The whole persisted world: projects, toolchains, and how we got them.</summary>
 public sealed class IndexSnapshot
 {
@@ -321,6 +395,8 @@ public sealed class IndexSnapshot
     public DateTimeOffset ScannedAt { get; set; }
 
     public List<string> Roots { get; set; } = [];
+
+    public List<ScanRootCoverage> RootCoverage { get; set; } = [];
 
     /// <summary>Configured scan roots, including roots unavailable during the last scan.</summary>
     public List<string> ConfiguredRoots { get; set; } = [];
